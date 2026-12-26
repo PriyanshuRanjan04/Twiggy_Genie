@@ -1,31 +1,14 @@
-# Local project reference (from PDF brief)
-PROJECT_REFERENCE.md
-
-# Dependencies
 node_modules/
-.pnp
-.pnp.js
-
-# Next.js
 .next/
-out/
-build/
-
-# Environment variables
 .env
+.env.local
 .env*.local
-
-# Vercel
 .vercel
-
-# TypeScript / Debug
-*.tsbuildinfo
-next-env.d.ts
-npm-debug.log*
-yarn-debug.log*
-yarn-error.log*
-pnpm-debug.log*
-
-# OS / Editor
+*.log
 .DS_Store
-Thumbs.db
+dist/
+coverage/
+*.tsbuildinfo
+
+# Local project reference (PDF brief)
+PROJECT_REFERENCE.md
