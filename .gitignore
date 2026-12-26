@@ -10,5 +10,6 @@ dist/
 coverage/
 *.tsbuildinfo
 
-# Local project reference (PDF brief)
+# Local project reference (PDF brief) & progress log
 PROJECT_REFERENCE.md
+WORK_PROGRESS.md
