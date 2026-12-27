@@ -3,7 +3,15 @@ import { normalizeAllergens } from "@/lib/auth";
 import { createCartConfirmation, verifyCartConfirmation } from "@/lib/confirmation";
 import { prisma } from "@/lib/db";
 import { computeEta, parseCoordinatesFromAddress } from "@/lib/eta";
-import { checkAllergens, checkBudget, checkDiet, sanitizeRestaurantText } from "@/lib/guardrails";
+import {
+  checkAllergens,
+  checkBudget,
+  checkCartAllergens,
+  checkCartDiet,
+  checkDiet,
+  findMatchingAllergens,
+  sanitizeRestaurantText,
+} from "@/lib/guardrails";
 import { syncOrderStatus } from "@/lib/simulator";
 
 export class CommerceError extends Error {
@@ -94,12 +102,9 @@ export async function searchRestaurantsForUser(
   const dishFilter: Prisma.DishWhereInput = {};
   if (vegType) dishFilter.vegType = vegType;
   if (maxPrice !== null) dishFilter.price = { lte: Math.floor(maxPrice) };
-  if (excludedAllergens.length > 0) {
-    dishFilter.NOT = { allergens: { hasSome: excludedAllergens } };
-  }
 
-  const hasDishFilter = Object.keys(dishFilter).length > 0;
-  if (hasDishFilter) {
+  const hasDishFilter = Object.keys(dishFilter).length > 0 || excludedAllergens.length > 0;
+  if (Object.keys(dishFilter).length > 0) {
     where.dishes = { some: dishFilter };
   }
 
@@ -119,7 +124,6 @@ export async function searchRestaurantsForUser(
   });
 
   const userCoords = parseCoordinatesFromAddress(user?.address);
-  const excludedSet = new Set(excludedAllergens);
 
   const mapped = restaurants.map(({ dishes, ...restaurant }) => {
     const avgPrepMinutes =
@@ -136,7 +140,10 @@ export async function searchRestaurantsForUser(
     const matchingDishCount = dishes.filter((d) => {
       if (vegType && d.vegType !== vegType) return false;
       if (maxPrice !== null && d.price > Math.floor(maxPrice)) return false;
-      if (excludedSet.size > 0 && d.allergens.some((a) => excludedSet.has(a.toLowerCase()))) {
+      if (
+        excludedAllergens.length > 0 &&
+        findMatchingAllergens(d.allergens, excludedAllergens).length > 0
+      ) {
         return false;
       }
       return true;
@@ -144,7 +151,7 @@ export async function searchRestaurantsForUser(
 
     return {
       ...restaurant,
-      description: sanitizeRestaurantText(restaurant.description),
+      description: sanitizeRestaurantText(restaurant.description, { restaurantId: restaurant.id }),
       eta: etaDetails.etaMinutes,
       etaDetails,
       dishCount: dishes.length,
@@ -228,16 +235,15 @@ export async function getMenuForUser(
     orderBy: [{ rating: "desc" }, { id: "asc" }],
   });
 
-  const excludedSet = new Set(excludedAllergens);
   const filteredDishes =
-    excludedSet.size > 0
-      ? dishes.filter((d) => !d.allergens.some((a) => excludedSet.has(a.toLowerCase())))
+    excludedAllergens.length > 0
+      ? dishes.filter((d) => findMatchingAllergens(d.allergens, excludedAllergens).length === 0)
       : dishes;
 
   return {
     restaurant: {
       ...restaurant,
-      description: sanitizeRestaurantText(restaurant.description),
+      description: sanitizeRestaurantText(restaurant.description, { restaurantId: restaurant.id }),
     },
     dishes: filteredDishes,
     meta: {
@@ -419,7 +425,7 @@ export async function removeOrClearCartForUser(userId: string, dishId?: string |
 
 export async function previewOrderForUser(
   user: User,
-  options: { requireOpenRestaurant?: boolean } = {},
+  options: { requireOpenRestaurant?: boolean; enforceGuardrails?: boolean } = {},
 ) {
   const cart = await getCartForUser(user.id);
   if (!cart.cartId || cart.items.length === 0 || !cart.restaurantId || !cart.restaurant) {
@@ -434,11 +440,11 @@ export async function previewOrderForUser(
     );
   }
 
-  // Verify every dish still exists in the database
+  // Verify every dish still exists in the database and re-run guardrails against FULL cart
   const dishIds = cart.items.map((item) => item.dishId);
   const availableDishes = await prisma.dish.findMany({
     where: { id: { in: dishIds } },
-    select: { id: true },
+    select: { id: true, name: true, allergens: true, vegType: true, jainFriendly: true },
   });
   const availableSet = new Set(availableDishes.map((d) => d.id));
   const missingDish = cart.items.find((item) => !availableSet.has(item.dishId));
@@ -448,6 +454,22 @@ export async function previewOrderForUser(
       400,
       `Dish "${missingDish.name}" (${missingDish.dishId}) is no longer available.`,
     );
+  }
+
+  if (options.enforceGuardrails) {
+    const allergenCheck = checkCartAllergens(availableDishes, user);
+    if (!allergenCheck.allowed) {
+      throw new CommerceError("ALLERGEN_VIOLATION", 400, allergenCheck.reason!, {
+        conflictingAllergens: allergenCheck.conflictingAllergens,
+      });
+    }
+
+    const dietCheck = checkCartDiet(availableDishes, user);
+    if (!dietCheck.allowed) {
+      throw new CommerceError("DIET_VIOLATION", 400, dietCheck.reason!, {
+        userDiet: user.diet,
+      });
+    }
   }
 
   const budgetCheck = checkBudget(cart.totalPrice, user);
@@ -501,7 +523,7 @@ export const orderInclude = {
 export async function placeOrderForUser(
   user: User,
   confirmationId: string,
-  options: { onReuse?: "reject" | "return_existing" } = {},
+  options: { onReuse?: "reject" | "return_existing"; enforceGuardrails?: boolean } = {},
 ) {
   const onReuse = options.onReuse ?? "reject";
   const trimmedId = confirmationId?.trim();
@@ -597,6 +619,23 @@ export async function placeOrderForUser(
       400,
       `Restaurant "${restaurant.name}" is currently closed and cannot accept orders.`,
     );
+  }
+
+  if (options.enforceGuardrails) {
+    const cartDishes = cart.items.map((item) => item.dish);
+    const allergenCheck = checkCartAllergens(cartDishes, user);
+    if (!allergenCheck.allowed) {
+      throw new CommerceError("ALLERGEN_VIOLATION", 400, allergenCheck.reason!, {
+        conflictingAllergens: allergenCheck.conflictingAllergens,
+      });
+    }
+
+    const dietCheck = checkCartDiet(cartDishes, user);
+    if (!dietCheck.allowed) {
+      throw new CommerceError("DIET_VIOLATION", 400, dietCheck.reason!, {
+        userDiet: user.diet,
+      });
+    }
   }
 
   const totalPrice = cart.items.reduce((sum, item) => sum + item.dish.price * item.quantity, 0);

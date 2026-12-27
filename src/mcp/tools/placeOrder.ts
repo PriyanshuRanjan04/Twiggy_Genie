@@ -31,9 +31,10 @@ export const placeOrderOutputSchema = z.object({
 export type PlaceOrderInput = z.infer<typeof placeOrderInputSchema>;
 
 export async function runPlaceOrder(user: User, input: PlaceOrderInput) {
-  // Strictly one-time use: rejects missing, invalid, expired, mismatched, or reused confirmationId
+  // Strictly one-time use + defense-in-depth allergen/diet check across the FULL cart
   const { order, progress } = await placeOrderForUser(user, input.confirmationId, {
     onReuse: "reject",
+    enforceGuardrails: true,
   });
 
   return {

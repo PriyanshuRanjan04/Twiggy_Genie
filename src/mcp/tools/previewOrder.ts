@@ -20,7 +20,11 @@ export const previewOrderOutputSchema = z.object({
 });
 
 export async function runPreviewOrder(user: User) {
-  const preview = await previewOrderForUser(user, { requireOpenRestaurant: true });
+  // Defense-in-depth: re-verify open restaurant + allergen/diet guardrails across the FULL cart
+  const preview = await previewOrderForUser(user, {
+    requireOpenRestaurant: true,
+    enforceGuardrails: true,
+  });
   return {
     confirmationId: preview.confirmationId,
     items: preview.items,
