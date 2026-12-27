@@ -2,13 +2,20 @@
 
 import { useChat } from "@ai-sdk/react";
 import { DefaultChatTransport, type UIMessage } from "ai";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
+import type { LiveOrderStatus } from "@/app/(genie)/components/CartPanel";
+import { OrderConfirmationCard } from "@/app/(genie)/components/OrderConfirmationCard";
+import {
+  RestaurantResultsStrip,
+  type RestaurantSearchItem,
+} from "@/app/(genie)/components/RestaurantResultsStrip";
 import { ToolCallTrace } from "@/app/(genie)/components/ToolCallTrace";
 
 export interface ChatPanelProps {
   token: string;
+  liveOrder: LiveOrderStatus | null;
   onCartUpdated: () => void;
   onOrderPlaced: (orderId: string) => void;
 }
@@ -67,10 +74,63 @@ const STARTER_PROMPTS = [
   },
 ];
 
-export function ChatPanel({ token, onCartUpdated, onOrderPlaced }: ChatPanelProps) {
+interface PlaceOrderSuccess {
+  orderId: string;
+  status: string;
+  totalPrice: number;
+  restaurantName: string;
+  itemCount: number;
+}
+
+function extractPlaceOrderSuccess(output: unknown): PlaceOrderSuccess | null {
+  if (!output || typeof output !== "object") return null;
+  const obj = output as Record<string, unknown>;
+  if (obj.error === true) return null;
+  if (typeof obj.orderId !== "string") return null;
+  return {
+    orderId: obj.orderId,
+    status: typeof obj.status === "string" ? obj.status : "PLACED",
+    totalPrice: typeof obj.totalPrice === "number" ? obj.totalPrice : 0,
+    restaurantName:
+      typeof obj.restaurantName === "string" ? obj.restaurantName : "Restaurant",
+    itemCount: typeof obj.itemCount === "number" ? obj.itemCount : 0,
+  };
+}
+
+function extractSearchRestaurants(output: unknown): RestaurantSearchItem[] {
+  if (!output || typeof output !== "object") return [];
+  const obj = output as Record<string, unknown>;
+  if (obj.error === true || !Array.isArray(obj.restaurants)) return [];
+
+  return obj.restaurants
+    .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === "object"))
+    .filter(
+      (item) =>
+        typeof item.id === "string" &&
+        typeof item.name === "string" &&
+        typeof item.cuisine === "string",
+    )
+    .map((item) => ({
+      id: item.id as string,
+      name: item.name as string,
+      city: typeof item.city === "string" ? item.city : undefined,
+      cuisine: item.cuisine as string,
+      rating: typeof item.rating === "number" ? item.rating : 0,
+      eta: typeof item.eta === "number" ? item.eta : 0,
+      priceBand: typeof item.priceBand === "number" ? item.priceBand : undefined,
+      matchingDishCount:
+        typeof item.matchingDishCount === "number" ? item.matchingDishCount : undefined,
+      description: typeof item.description === "string" ? item.description : undefined,
+    }));
+}
+
+export function ChatPanel({ token, liveOrder, onCartUpdated, onOrderPlaced }: ChatPanelProps) {
   const [inputValue, setInputValue] = useState("");
   const seenToolCallsRef = useRef<Set<string>>(new Set());
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const contentRef = useRef<HTMLDivElement | null>(null);
+  const nearBottomRef = useRef(true);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
 
   const transport = useMemo(
     () =>
@@ -128,23 +188,78 @@ export function ChatPanel({ token, onCartUpdated, onOrderPlaced }: ChatPanelProp
     }
   }, [messages, onCartUpdated, onOrderPlaced]);
 
-  useEffect(() => {
-    if (scrollRef.current) {
-      scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
-    }
-  }, [messages, status]);
+  const scrollToBottom = useCallback((behavior: ScrollBehavior = "auto") => {
+    const el = scrollRef.current;
+    if (!el) return;
+    el.scrollTo({ top: el.scrollHeight, behavior });
+  }, []);
 
-  async function handleSubmit(e: React.FormEvent) {
-    e.preventDefault();
+  const handleScroll = useCallback(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    nearBottomRef.current = distanceFromBottom < 160;
+  }, []);
+
+  // Auto-scroll when messages/tool calls/status update and user is near bottom
+  useEffect(() => {
+    if (nearBottomRef.current) {
+      scrollToBottom("smooth");
+    }
+  }, [messages, status, liveOrder?.status, scrollToBottom]);
+
+  // Also observe streamed content height growth (text tokens, expanded cards, images)
+  useEffect(() => {
+    const contentEl = contentRef.current;
+    if (!contentEl || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => {
+      if (nearBottomRef.current) {
+        scrollToBottom("auto");
+      }
+    });
+    observer.observe(contentEl);
+    return () => observer.disconnect();
+  }, [scrollToBottom]);
+
+  // Auto-resize composer textarea cleanly up to max-h-32
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight, 128)}px`;
+  }, [inputValue]);
+
+  const submitCurrentMessage = useCallback(async () => {
     const text = inputValue.trim();
     if (!text || isStreaming) return;
     setInputValue("");
+    nearBottomRef.current = true;
     await sendMessage({ text });
+  }, [inputValue, isStreaming, sendMessage]);
+
+  async function handleSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    await submitCurrentMessage();
+  }
+
+  function handleKeyDown(e: React.KeyboardEvent<HTMLTextAreaElement>) {
+    if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+      e.preventDefault();
+      void submitCurrentMessage();
+    }
   }
 
   return (
     <section className="flex h-full min-h-0 flex-col overflow-hidden rounded-2xl border border-stone-800/90 bg-stone-950/90 shadow-xl shadow-black/30">
-      <div ref={scrollRef} className="flex-1 space-y-5 overflow-y-auto px-5 py-5">
+      <div
+        ref={scrollRef}
+        onScroll={handleScroll}
+        className="flex-1 overflow-y-auto px-5 py-5"
+      >
+        <div
+          ref={contentRef}
+          className={messages.length === 0 ? "flex h-full flex-col" : "space-y-5"}
+        >
         {messages.length === 0 ? (
           <div className="flex h-full flex-col items-center justify-center gap-6 px-4 text-center">
             <div className="flex flex-col items-center">
@@ -183,7 +298,7 @@ export function ChatPanel({ token, onCartUpdated, onOrderPlaced }: ChatPanelProp
             return (
               <div
                 key={message.id}
-                className={`flex gap-3 ${isUser ? "justify-end" : "justify-start"}`}
+                className={`genie-enter flex gap-3 ${isUser ? "justify-end" : "justify-start"}`}
               >
                 {!isUser && (
                   <div className="mt-5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-gradient-to-br from-orange-500 to-amber-600 text-xs font-bold text-white shadow-sm">
@@ -307,15 +422,42 @@ export function ChatPanel({ token, onCartUpdated, onOrderPlaced }: ChatPanelProp
 
                       const toolPart = extractToolPart(part);
                       if (toolPart) {
+                        const toolKey = toolPart.toolCallId || `${message.id}-tool-${idx}`;
+                        const restaurants =
+                          toolPart.toolName === "search_restaurants" &&
+                          toolPart.state === "output-available"
+                            ? extractSearchRestaurants(toolPart.output)
+                            : [];
+                        const placedOrder =
+                          toolPart.toolName === "place_order" &&
+                          toolPart.state === "output-available"
+                            ? extractPlaceOrderSuccess(toolPart.output)
+                            : null;
+
                         return (
-                          <ToolCallTrace
-                            key={toolPart.toolCallId || `${message.id}-tool-${idx}`}
-                            toolName={toolPart.toolName}
-                            input={toolPart.input}
-                            output={toolPart.output}
-                            state={toolPart.state}
-                            errorText={toolPart.errorText}
-                          />
+                          <div key={toolKey}>
+                            <ToolCallTrace
+                              toolName={toolPart.toolName}
+                              input={toolPart.input}
+                              output={toolPart.output}
+                              state={toolPart.state}
+                              errorText={toolPart.errorText}
+                            />
+                            {restaurants.length > 0 && (
+                              <RestaurantResultsStrip restaurants={restaurants} />
+                            )}
+                            {placedOrder && (
+                              <OrderConfirmationCard
+                                orderId={placedOrder.orderId}
+                                token={token}
+                                initialRestaurantName={placedOrder.restaurantName}
+                                initialTotalPrice={placedOrder.totalPrice}
+                                initialItemCount={placedOrder.itemCount}
+                                initialStatus={placedOrder.status}
+                                liveOrder={liveOrder}
+                              />
+                            )}
+                          </div>
                         );
                       }
 
@@ -328,8 +470,8 @@ export function ChatPanel({ token, onCartUpdated, onOrderPlaced }: ChatPanelProp
           })
         )}
 
-        {isStreaming && (
-          <div className="flex items-center gap-2.5 px-1 text-xs text-stone-400">
+                  {isStreaming && (
+          <div className="genie-enter flex items-center gap-2.5 px-1 text-xs text-stone-400">
             <span className="inline-flex h-6 w-6 items-center justify-center rounded-md border border-stone-800 bg-stone-900">
               <span className="inline-flex gap-0.5">
                 <span className="genie-dot h-1.5 w-1.5 rounded-full bg-orange-400" />
@@ -344,30 +486,33 @@ export function ChatPanel({ token, onCartUpdated, onOrderPlaced }: ChatPanelProp
         )}
 
         {error && (
-          <div className="rounded-xl border border-red-500/40 bg-red-950/35 px-3.5 py-2.5 text-xs text-red-200">
+          <div className="genie-enter rounded-xl border border-red-500/40 bg-red-950/35 px-3.5 py-2.5 text-xs text-red-200">
             <span className="font-semibold">Error:</span> {error.message}
           </div>
         )}
+        </div>
       </div>
 
       <form
         onSubmit={handleSubmit}
         className="border-t border-stone-800/80 bg-stone-900/35 px-4 py-3"
       >
-        <div className="flex items-center gap-2 rounded-xl border border-stone-700/80 bg-stone-900/90 p-1.5 transition focus-within:border-orange-500/70 focus-within:ring-2 focus-within:ring-orange-500/20">
-          <input
-            type="text"
+        <div className="flex items-end gap-2 rounded-xl border border-stone-700/80 bg-stone-900/90 p-1.5 transition focus-within:border-orange-500/70 focus-within:ring-2 focus-within:ring-orange-500/20">
+          <textarea
+            ref={textareaRef}
+            rows={1}
             value={inputValue}
             onChange={(e) => setInputValue(e.target.value)}
+            onKeyDown={handleKeyDown}
             placeholder='Try: "order something spicy under ₹300" or "make it two"...'
             disabled={isStreaming}
-            className="flex-1 bg-transparent px-2.5 py-1.5 text-sm text-stone-100 placeholder-stone-500 focus:outline-none disabled:opacity-60"
+            className="max-h-32 flex-1 resize-none overflow-y-auto bg-transparent px-2.5 py-1.5 text-sm leading-relaxed text-stone-100 placeholder-stone-500 focus:outline-none disabled:opacity-60"
           />
           {isStreaming ? (
             <button
               type="button"
               onClick={() => void stop()}
-              className="rounded-lg border border-stone-600 bg-stone-800 px-4 py-1.5 text-xs font-semibold text-stone-100 transition hover:bg-stone-700"
+              className="mb-0.5 rounded-lg border border-stone-600 bg-stone-800 px-4 py-1.5 text-xs font-semibold text-stone-100 transition hover:bg-stone-700"
             >
               Stop
             </button>
@@ -375,14 +520,14 @@ export function ChatPanel({ token, onCartUpdated, onOrderPlaced }: ChatPanelProp
             <button
               type="submit"
               disabled={!inputValue.trim()}
-              className="rounded-lg bg-gradient-to-r from-orange-600 to-amber-600 px-4 py-1.5 text-xs font-semibold text-white shadow-sm transition hover:from-orange-500 hover:to-amber-500 disabled:cursor-not-allowed disabled:opacity-45"
+              className="mb-0.5 rounded-lg bg-gradient-to-r from-orange-600 to-amber-600 px-4 py-1.5 text-xs font-semibold text-white shadow-sm transition hover:from-orange-500 hover:to-amber-500 disabled:cursor-not-allowed disabled:opacity-45"
             >
               Send
             </button>
           )}
         </div>
         <p className="mt-1.5 px-1 text-[10px] text-stone-500">
-          Click any tool trace pill above to inspect raw JSON input and output.
+          Enter to send · Shift+Enter for new line · Click any tool trace pill above to inspect raw JSON input and output.
         </p>
       </form>
     </section>

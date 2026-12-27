@@ -1,5 +1,7 @@
 "use client";
 
+import { ORDER_STAGES } from "@/app/(genie)/components/OrderConfirmationCard";
+
 export interface CartItemView {
   id: string;
   dishId: string;
@@ -51,8 +53,6 @@ const VEG_STYLE: Record<
   NONVEG: { border: "border-red-500/80", dot: "bg-red-400", label: "Non-Veg" },
 };
 
-const ORDER_STEPS = ["PLACED", "ACCEPTED", "PREPARING", "OUT_FOR_DELIVERY", "DELIVERED"];
-
 export function CartPanel({
   cart,
   loading,
@@ -66,7 +66,9 @@ export function CartPanel({
   const overThreshold = totalPrice > 2000;
 
   const activeOrderStatus = liveOrder?.status ?? null;
-  const activeStepIdx = activeOrderStatus ? ORDER_STEPS.indexOf(activeOrderStatus) : -1;
+  const activeStepIdx = activeOrderStatus
+    ? ORDER_STAGES.findIndex((s) => s.key === activeOrderStatus)
+    : -1;
 
   return (
     <aside className="flex h-full min-h-0 flex-col overflow-hidden rounded-2xl border border-stone-800/90 bg-stone-950/90 shadow-xl shadow-black/30">
@@ -183,10 +185,16 @@ export function CartPanel({
         )}
 
         {(liveOrder || lastOrderId) && (
-          <div className="rounded-xl border border-emerald-500/25 bg-emerald-950/20 p-3 text-xs">
+          <div className="genie-enter rounded-xl border border-emerald-500/30 bg-emerald-950/25 p-3 text-xs">
             <div className="flex items-center justify-between gap-2">
               <span className="font-semibold text-emerald-300">
-                {liveOrder ? "Live Order Tracking" : "Order Placed"}
+                {liveOrder?.status === "DELIVERED"
+                  ? "Order Delivered!"
+                  : liveOrder?.status === "CANCELLED"
+                    ? "Order Cancelled"
+                    : liveOrder
+                      ? "Live Order Tracking"
+                      : "Order Placed!"}
               </span>
               {liveOrder && (
                 <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-200">
@@ -200,17 +208,19 @@ export function CartPanel({
             {liveOrder && (
               <>
                 <div className="mt-2.5 flex gap-1">
-                  {ORDER_STEPS.map((step, i) => (
-                    <span
-                      key={step}
-                      className={`h-1.5 flex-1 rounded-full transition ${
-                        liveOrder.status === "CANCELLED"
-                          ? "bg-red-500/60"
-                          : i <= activeStepIdx
-                            ? "bg-emerald-400"
-                            : "bg-stone-800"
-                      }`}
-                    />
+                  {ORDER_STAGES.map((stage, i) => (
+                    <div key={stage.key} className="flex min-w-0 flex-1 flex-col items-center gap-1">
+                      <span
+                        title={stage.label}
+                        className={`h-1.5 w-full rounded-full transition-all duration-300 ${
+                          liveOrder.status === "CANCELLED"
+                            ? "bg-red-500/60"
+                            : i <= activeStepIdx
+                              ? "bg-emerald-400"
+                              : "bg-stone-800"
+                        }`}
+                      />
+                    </div>
                   ))}
                 </div>
                 <p className="mt-1.5 text-[11px] text-stone-400">

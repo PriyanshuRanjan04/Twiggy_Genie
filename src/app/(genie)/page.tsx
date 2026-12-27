@@ -57,7 +57,7 @@ export default function GeniePage() {
     }
   }, []);
 
-  // G3: Live order tracking pushed over SSE from /api/orders/[id]/stream
+  // G3: Live order tracking pushed over SSE from /api/orders/[id]/stream (auto-reconnects across 50s stream windows until terminal)
   useEffect(() => {
     if (!token || !lastOrderId) {
       setLiveOrder(null);
@@ -68,38 +68,58 @@ export default function GeniePage() {
     let cancelled = false;
 
     async function subscribeOrderStream() {
-      try {
-        const res = await fetch(`/api/orders/${lastOrderId}/stream`, {
-          headers: { Authorization: `Bearer ${token}` },
-          signal: controller.signal,
-        });
-        if (!res.ok || !res.body) return;
+      while (!cancelled && !controller.signal.aborted) {
+        let reachedTerminal = false;
+        try {
+          const res = await fetch(`/api/orders/${lastOrderId}/stream`, {
+            headers: { Authorization: `Bearer ${token}` },
+            signal: controller.signal,
+          });
+          if (!res.ok || !res.body) break;
 
-        const reader = res.body.getReader();
-        const decoder = new TextDecoder();
-        let buffer = "";
+          const reader = res.body.getReader();
+          const decoder = new TextDecoder();
+          let buffer = "";
 
-        while (!cancelled) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          buffer += decoder.decode(value, { stream: true });
-          const frames = buffer.split("\n\n");
-          buffer = frames.pop() ?? "";
+          while (!cancelled) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            buffer += decoder.decode(value, { stream: true });
+            const frames = buffer.split("\n\n");
+            buffer = frames.pop() ?? "";
 
-          for (const frame of frames) {
-            const dataLine = frame
-              .split("\n")
-              .find((line) => line.startsWith("data:"));
-            if (!dataLine) continue;
-            const jsonText = dataLine.slice(5).trim();
-            if (!jsonText) continue;
-            const payload = JSON.parse(jsonText) as LiveOrderStatus;
-            setLiveOrder(payload);
-            if (payload.isTerminal) return;
+            for (const frame of frames) {
+              const dataLine = frame
+                .split("\n")
+                .find((line) => line.startsWith("data:"));
+              if (!dataLine) continue;
+              const jsonText = dataLine.slice(5).trim();
+              if (!jsonText) continue;
+              const payload = JSON.parse(jsonText) as LiveOrderStatus;
+              setLiveOrder(payload);
+              if (payload.isTerminal) {
+                reachedTerminal = true;
+                return;
+              }
+            }
           }
+        } catch {
+          if (cancelled || controller.signal.aborted) return;
         }
-      } catch {
-        // stream aborted or disconnected
+
+        if (reachedTerminal || cancelled || controller.signal.aborted) return;
+        // Stream window ended before terminal state; pause briefly and reconnect
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(resolve, 2000);
+          controller.signal.addEventListener(
+            "abort",
+            () => {
+              clearTimeout(timer);
+              resolve();
+            },
+            { once: true },
+          );
+        });
       }
     }
 
@@ -184,6 +204,10 @@ export default function GeniePage() {
   const handleCartUpdated = useCallback(() => {
     void fetchCart(token);
   }, [fetchCart, token]);
+
+  const handleOrderPlaced = useCallback((orderId: string) => {
+    setLastOrderId((prev) => (prev === orderId ? prev : orderId));
+  }, []);
 
   const handleClearCart = useCallback(async () => {
     if (!token) return;
@@ -415,8 +439,9 @@ export default function GeniePage() {
           <>
             <ChatPanel
               token={token}
+              liveOrder={liveOrder}
               onCartUpdated={handleCartUpdated}
-              onOrderPlaced={setLastOrderId}
+              onOrderPlaced={handleOrderPlaced}
             />
             <CartPanel
               cart={cart}

@@ -94,7 +94,7 @@ export function ToolCallTrace({ toolName, input, output, state, errorText }: Too
 
   return (
     <div
-      className={`my-1 overflow-hidden rounded-lg border font-mono text-[11px] transition ${
+      className={`genie-enter my-1 overflow-hidden rounded-lg border font-mono text-[11px] transition ${
         hasError
           ? "border-red-500/35 bg-red-950/25 text-red-200"
           : "border-stone-800 bg-stone-950/80 text-stone-300"
