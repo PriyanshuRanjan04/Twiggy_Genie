@@ -3,6 +3,8 @@
 import { useChat } from "@ai-sdk/react";
 import { DefaultChatTransport, type UIMessage } from "ai";
 import { useEffect, useMemo, useRef, useState } from "react";
+import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
 import { ToolCallTrace } from "@/app/(genie)/components/ToolCallTrace";
 
 export interface ChatPanelProps {
@@ -188,7 +190,11 @@ export function ChatPanel({ token, onCartUpdated, onOrderPlaced }: ChatPanelProp
                     G
                   </div>
                 )}
-                <div className={`flex max-w-[85%] flex-col ${isUser ? "items-end" : "items-start"}`}>
+                <div
+                  className={`flex flex-col ${
+                    isUser ? "max-w-[75%] items-end" : "max-w-[min(85%,48rem)] items-start"
+                  }`}
+                >
                   <span className="mb-1 px-1 text-[10px] font-medium uppercase tracking-wider text-stone-500">
                     {isUser ? "You" : "Genie"}
                   </span>
@@ -201,13 +207,101 @@ export function ChatPanel({ token, onCartUpdated, onOrderPlaced }: ChatPanelProp
                   >
                     {message.parts.map((part, idx) => {
                       if (part.type === "text") {
+                        if (isUser) {
+                          return (
+                            <p
+                              key={`${message.id}-text-${idx}`}
+                              className="mt-1 whitespace-pre-wrap first:mt-0"
+                            >
+                              {part.text}
+                            </p>
+                          );
+                        }
+
                         return (
-                          <p
+                          <div
                             key={`${message.id}-text-${idx}`}
-                            className="mt-1 whitespace-pre-wrap first:mt-0"
+                            className="mt-2 space-y-2 first:mt-0 [&_p]:leading-relaxed"
                           >
-                            {part.text}
-                          </p>
+                            <ReactMarkdown
+                              remarkPlugins={[remarkGfm]}
+                              components={{
+                                p: ({ children }) => <p className="text-stone-100">{children}</p>,
+                                strong: ({ children }) => (
+                                  <strong className="font-semibold text-white">{children}</strong>
+                                ),
+                                em: ({ children }) => (
+                                  <em className="italic text-stone-200">{children}</em>
+                                ),
+                                h1: ({ children }) => (
+                                  <h3 className="text-base font-semibold text-white">{children}</h3>
+                                ),
+                                h2: ({ children }) => (
+                                  <h3 className="text-sm font-semibold text-white">{children}</h3>
+                                ),
+                                h3: ({ children }) => (
+                                  <h4 className="text-sm font-semibold text-stone-100">
+                                    {children}
+                                  </h4>
+                                ),
+                                ul: ({ children }) => (
+                                  <ul className="list-disc space-y-1 pl-5 text-stone-100">
+                                    {children}
+                                  </ul>
+                                ),
+                                ol: ({ children }) => (
+                                  <ol className="list-decimal space-y-1 pl-5 text-stone-100">
+                                    {children}
+                                  </ol>
+                                ),
+                                li: ({ children }) => <li className="leading-snug">{children}</li>,
+                                code: ({ children }) => (
+                                  <code className="rounded bg-stone-800 px-1 py-0.5 font-mono text-xs text-amber-200">
+                                    {children}
+                                  </code>
+                                ),
+                                pre: ({ children }) => (
+                                  <pre className="overflow-x-auto rounded-lg border border-stone-800 bg-black/40 p-2.5 font-mono text-xs text-stone-200">
+                                    {children}
+                                  </pre>
+                                ),
+                                table: ({ children }) => (
+                                  <div className="my-2 overflow-x-auto rounded-lg border border-stone-800">
+                                    <table className="w-full border-collapse text-left text-xs">
+                                      {children}
+                                    </table>
+                                  </div>
+                                ),
+                                thead: ({ children }) => (
+                                  <thead className="bg-stone-950/80 text-stone-300">
+                                    {children}
+                                  </thead>
+                                ),
+                                th: ({ children }) => (
+                                  <th className="border-b border-stone-800 px-2.5 py-1.5 font-semibold">
+                                    {children}
+                                  </th>
+                                ),
+                                td: ({ children }) => (
+                                  <td className="border-b border-stone-800/60 px-2.5 py-1.5 text-stone-200">
+                                    {children}
+                                  </td>
+                                ),
+                                a: ({ href, children }) => (
+                                  <a
+                                    href={href}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="text-orange-300 underline hover:text-orange-200"
+                                  >
+                                    {children}
+                                  </a>
+                                ),
+                              }}
+                            >
+                              {part.text}
+                            </ReactMarkdown>
+                          </div>
                         );
                       }
 

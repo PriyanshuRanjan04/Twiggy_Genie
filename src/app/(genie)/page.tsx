@@ -28,7 +28,9 @@ const DEFAULT_PROFILE: SessionProfile = {
 export default function GeniePage() {
   const [token, setToken] = useState<string>("");
   const [profile, setProfile] = useState<SessionProfile>(DEFAULT_PROFILE);
+  const [budgetInput, setBudgetInput] = useState<string>(String(DEFAULT_PROFILE.budget));
   const [showSessionForm, setShowSessionForm] = useState(false);
+  const [showManualToken, setShowManualToken] = useState(false);
   const [manualToken, setManualToken] = useState("");
   const [creatingSession, setCreatingSession] = useState(false);
   const [sessionError, setSessionError] = useState<string | null>(null);
@@ -109,7 +111,14 @@ export default function GeniePage() {
   }, [token, lastOrderId]);
 
   const handleCreateSession = useCallback(
-    async (nextProfile: SessionProfile) => {
+    async (nextProfile: SessionProfile, rawBudget: string) => {
+      const parsedBudget = Number(rawBudget.trim());
+      if (!Number.isInteger(parsedBudget) || parsedBudget < 1) {
+        setSessionError("Please enter a positive whole number for Default Budget.");
+        return;
+      }
+
+      const finalProfile: SessionProfile = { ...nextProfile, budget: parsedBudget };
       setCreatingSession(true);
       setSessionError(null);
       try {
@@ -117,13 +126,13 @@ export default function GeniePage() {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            city: nextProfile.city.trim() || "Bengaluru",
-            diet: nextProfile.diet,
-            allergens: nextProfile.allergens
+            city: finalProfile.city.trim() || "Bengaluru",
+            diet: finalProfile.diet,
+            allergens: finalProfile.allergens
               .split(",")
               .map((a) => a.trim())
               .filter(Boolean),
-            budget: Number(nextProfile.budget) || 500,
+            budget: parsedBudget,
           }),
         });
         const data = (await res.json()) as { token?: string; error?: string };
@@ -132,13 +141,15 @@ export default function GeniePage() {
         }
 
         setToken(data.token);
-        setProfile(nextProfile);
+        setProfile(finalProfile);
+        setBudgetInput(String(parsedBudget));
         setLastOrderId(null);
         setLiveOrder(null);
         setCart(null);
         setShowSessionForm(false);
+        setShowManualToken(false);
         localStorage.setItem(STORAGE_TOKEN_KEY, data.token);
-        localStorage.setItem(STORAGE_PROFILE_KEY, JSON.stringify(nextProfile));
+        localStorage.setItem(STORAGE_PROFILE_KEY, JSON.stringify(finalProfile));
         void fetchCart(data.token);
       } catch (err) {
         setSessionError(err instanceof Error ? err.message : "Could not start session.");
@@ -154,7 +165,11 @@ export default function GeniePage() {
     const savedProfileRaw = localStorage.getItem(STORAGE_PROFILE_KEY);
     if (savedProfileRaw) {
       try {
-        setProfile(JSON.parse(savedProfileRaw) as SessionProfile);
+        const saved = JSON.parse(savedProfileRaw) as SessionProfile;
+        setProfile(saved);
+        if (typeof saved.budget === "number" && saved.budget >= 1) {
+          setBudgetInput(String(saved.budget));
+        }
       } catch {
         // ignore malformed saved profile
       }
@@ -195,9 +210,12 @@ export default function GeniePage() {
     setLastOrderId(null);
     setLiveOrder(null);
     setShowSessionForm(false);
+    setShowManualToken(false);
     localStorage.setItem(STORAGE_TOKEN_KEY, trimmed);
     void fetchCart(trimmed);
   }
+
+  const isSessionModalOpen = showSessionForm || (hydrated && !token);
 
   return (
     <div className="relative flex h-screen flex-col overflow-hidden bg-[#0c0b0a] text-stone-100">
@@ -211,18 +229,7 @@ export default function GeniePage() {
           <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-orange-500 to-amber-600 text-sm font-bold text-white shadow-md shadow-orange-950/50">
             T
           </div>
-          <div>
-            <div className="flex items-center gap-2">
-              <h1 className="text-base font-semibold tracking-tight text-white">Twiggy Genie</h1>
-              <span className="hidden items-center gap-1 rounded-full border border-emerald-500/25 bg-emerald-500/10 px-2 py-0.5 text-[10px] font-medium text-emerald-300 sm:inline-flex">
-                <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
-                MCP Ready
-              </span>
-            </div>
-            <p className="text-[11px] text-stone-400">
-              Streaming food agent · Groq · Code-enforced guardrails
-            </p>
-          </div>
+          <h1 className="text-base font-semibold tracking-tight text-white">Twiggy Genie</h1>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -239,7 +246,10 @@ export default function GeniePage() {
           )}
           <button
             type="button"
-            onClick={() => setShowSessionForm((prev) => !prev)}
+            onClick={() => {
+              setSessionError(null);
+              setShowSessionForm((prev) => !prev);
+            }}
             className="rounded-lg border border-stone-700/80 bg-stone-900 px-3 py-1.5 text-xs font-medium text-stone-200 transition hover:border-stone-600 hover:bg-stone-800"
           >
             {token ? "Session & Profile" : "Start Session"}
@@ -247,24 +257,51 @@ export default function GeniePage() {
         </div>
       </header>
 
-      {(showSessionForm || (hydrated && !token)) && (
-        <div className="relative z-10 border-b border-stone-800/80 bg-stone-900/60 px-5 py-5 backdrop-blur-sm">
-          <div className="mx-auto grid max-w-5xl gap-4 md:grid-cols-2">
+      {isSessionModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"
+          onClick={() => {
+            if (token) setShowSessionForm(false);
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="session-modal-title"
+            className="w-full max-w-md space-y-4 rounded-2xl border border-stone-800 bg-stone-950 p-5 shadow-2xl shadow-black/60"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h2
+                  id="session-modal-title"
+                  className="text-sm font-semibold tracking-tight text-white"
+                >
+                  Session &amp; Profile
+                </h2>
+                <p className="mt-0.5 text-xs text-stone-400">
+                  Set your delivery preferences to start ordering with Genie.
+                </p>
+              </div>
+              {token && (
+                <button
+                  type="button"
+                  onClick={() => setShowSessionForm(false)}
+                  aria-label="Close session settings"
+                  className="rounded-lg px-2 py-1 text-sm text-stone-400 transition hover:bg-stone-800 hover:text-white"
+                >
+                  ✕
+                </button>
+              )}
+            </div>
+
             <form
               onSubmit={(e) => {
                 e.preventDefault();
-                void handleCreateSession(profile);
+                void handleCreateSession(profile, budgetInput);
               }}
-              className="space-y-3.5 rounded-2xl border border-stone-800 bg-stone-950/95 p-4 shadow-lg"
+              className="space-y-3.5"
             >
-              <div>
-                <h2 className="text-xs font-semibold uppercase tracking-wider text-orange-300">
-                  Start Fresh Test Session
-                </h2>
-                <p className="mt-0.5 text-[11px] text-stone-500">
-                  Mints an ordinary eval user row via <code>POST /api/eval/token</code>.
-                </p>
-              </div>
               <div className="grid grid-cols-2 gap-3">
                 <label className="text-[11px] font-medium text-stone-400">
                   City
@@ -312,12 +349,12 @@ export default function GeniePage() {
                   Default Budget (₹)
                   <input
                     type="number"
-                    min={100}
-                    value={profile.budget}
-                    onChange={(e) =>
-                      setProfile({ ...profile, budget: Number(e.target.value) || 500 })
-                    }
-                    className="mt-1 w-full rounded-lg border border-stone-700 bg-stone-900 px-2.5 py-2 text-xs tabular-nums text-white focus:border-orange-500 focus:outline-none"
+                    min={1}
+                    step={1}
+                    value={budgetInput}
+                    onChange={(e) => setBudgetInput(e.target.value)}
+                    placeholder="500"
+                    className="mt-1 w-full rounded-lg border border-stone-700 bg-stone-900 px-2.5 py-2 text-xs tabular-nums text-white placeholder-stone-500 focus:border-orange-500 focus:outline-none"
                   />
                 </label>
               </div>
@@ -335,39 +372,45 @@ export default function GeniePage() {
               </button>
             </form>
 
-            <form
-              onSubmit={handleUseManualToken}
-              className="flex flex-col justify-between gap-3 rounded-2xl border border-stone-800 bg-stone-950/95 p-4 shadow-lg"
-            >
-              <div>
-                <h2 className="text-xs font-semibold uppercase tracking-wider text-stone-300">
-                  Use Existing Bearer Token
-                </h2>
-                <p className="mt-0.5 text-[11px] text-stone-500">
-                  Paste a Supabase Auth JWT or an eval token from{" "}
-                  <code>POST /api/eval/token</code>.
-                </p>
-                <textarea
-                  value={manualToken}
-                  onChange={(e) => setManualToken(e.target.value)}
-                  rows={4}
-                  placeholder="eyJhbGciOiJIUzI1NiIs..."
-                  className="mt-2.5 w-full rounded-lg border border-stone-700 bg-stone-900 p-2.5 font-mono text-xs text-white placeholder-stone-500 focus:border-orange-500 focus:outline-none"
-                />
-              </div>
+            <div className="border-t border-stone-800/80 pt-3">
               <button
-                type="submit"
-                disabled={!manualToken.trim()}
-                className="w-full rounded-xl border border-stone-700 bg-stone-900 py-2 text-xs font-semibold text-stone-200 transition hover:bg-stone-800 disabled:opacity-50"
+                type="button"
+                onClick={() => setShowManualToken((prev) => !prev)}
+                aria-expanded={showManualToken}
+                className="flex items-center gap-1.5 text-[11px] font-medium text-stone-400 transition hover:text-stone-200"
               >
-                Connect Token
+                <span>{showManualToken ? "▾" : "▸"}</span>
+                <span>Advanced: use existing token</span>
               </button>
-            </form>
+
+              {showManualToken && (
+                <form onSubmit={handleUseManualToken} className="mt-3 space-y-2.5">
+                  <p className="text-[11px] text-stone-500">
+                    Paste a Supabase Auth JWT or an eval token from{" "}
+                    <code className="text-stone-300">POST /api/eval/token</code>.
+                  </p>
+                  <textarea
+                    value={manualToken}
+                    onChange={(e) => setManualToken(e.target.value)}
+                    rows={3}
+                    placeholder="eyJhbGciOiJIUzI1NiIs..."
+                    className="w-full rounded-lg border border-stone-700 bg-stone-900 p-2.5 font-mono text-xs text-white placeholder-stone-500 focus:border-orange-500 focus:outline-none"
+                  />
+                  <button
+                    type="submit"
+                    disabled={!manualToken.trim()}
+                    className="w-full rounded-xl border border-stone-700 bg-stone-900 py-2 text-xs font-semibold text-stone-200 transition hover:bg-stone-800 disabled:opacity-50"
+                  >
+                    Connect Token
+                  </button>
+                </form>
+              )}
+            </div>
           </div>
         </div>
       )}
 
-      <main className="relative z-10 mx-auto grid min-h-0 w-full max-w-6xl flex-1 gap-4 p-4 lg:grid-cols-[1fr_340px]">
+      <main className="relative z-10 grid min-h-0 w-full flex-1 gap-4 p-4 lg:grid-cols-[1fr_360px]">
         {token ? (
           <>
             <ChatPanel
@@ -389,7 +432,7 @@ export default function GeniePage() {
             <span className="mb-2 text-2xl">✨</span>
             <p className="text-sm font-medium text-stone-200">Start a session to talk to Genie</p>
             <p className="mt-1 text-xs text-stone-500">
-              Choose your city, diet, allergens, and budget above — every guardrail runs in code.
+              Choose your city, diet, allergens, and budget above to begin.
             </p>
           </div>
         )}

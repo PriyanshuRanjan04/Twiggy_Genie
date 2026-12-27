@@ -21,21 +21,6 @@ const TOOL_ICONS: Record<string, string> = {
   cancel_order: "✖",
 };
 
-function formatArgs(input: unknown): string {
-  if (!input || typeof input !== "object") return "";
-  const entries = Object.entries(input as Record<string, unknown>).filter(
-    ([, v]) => v !== undefined && v !== null && v !== "",
-  );
-  if (entries.length === 0) return "";
-  return entries
-    .map(([k, v]) => {
-      if (typeof v === "string") return `${k}: "${v}"`;
-      if (Array.isArray(v)) return `${k}: [${v.join(", ")}]`;
-      return `${k}: ${String(v)}`;
-    })
-    .join(", ");
-}
-
 function summarizeOutput(toolName: string, output: unknown): { text: string; isError: boolean } {
   if (output === undefined || output === null) {
     return { text: "done", isError: false };
@@ -99,9 +84,9 @@ function summarizeOutput(toolName: string, output: unknown): { text: string; isE
 }
 
 export function ToolCallTrace({ toolName, input, output, state, errorText }: ToolCallTraceProps) {
+  // Collapsed by default: show compact one-line summary; click to inspect JSON input/output.
   const [expanded, setExpanded] = useState(false);
   const icon = TOOL_ICONS[toolName] ?? "🔧";
-  const args = formatArgs(input);
   const isRunning = state === "input-streaming" || state === "input-available";
   const isOutputError = state === "output-error";
   const summary = !isRunning && !isOutputError ? summarizeOutput(toolName, output) : null;
@@ -109,7 +94,7 @@ export function ToolCallTrace({ toolName, input, output, state, errorText }: Too
 
   return (
     <div
-      className={`my-1.5 overflow-hidden rounded-lg border font-mono text-[11px] transition ${
+      className={`my-1 overflow-hidden rounded-lg border font-mono text-[11px] transition ${
         hasError
           ? "border-red-500/35 bg-red-950/25 text-red-200"
           : "border-stone-800 bg-stone-950/80 text-stone-300"
@@ -118,15 +103,15 @@ export function ToolCallTrace({ toolName, input, output, state, errorText }: Too
       <button
         type="button"
         onClick={() => setExpanded((prev) => !prev)}
+        aria-expanded={expanded}
         className="flex w-full items-center justify-between gap-2 px-2.5 py-1.5 text-left transition hover:bg-white/[0.03]"
       >
-        <span className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
+        <span className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
           <span className="shrink-0">{hasError ? "⚠️" : icon}</span>
-          <span className="font-semibold text-stone-100">{toolName}</span>
-          <span className="truncate text-stone-500">({args || ""})</span>
-          <span className="text-stone-600">→</span>
+          <span className="shrink-0 font-semibold text-stone-100">{toolName}</span>
+          <span className="shrink-0 text-stone-600">→</span>
           {isRunning ? (
-            <span className="inline-flex items-center gap-1 italic text-amber-300">
+            <span className="inline-flex shrink-0 items-center gap-1 italic text-amber-300">
               running
               <span className="inline-flex gap-0.5">
                 <span className="genie-dot h-1 w-1 rounded-full bg-amber-300" />
@@ -135,10 +120,10 @@ export function ToolCallTrace({ toolName, input, output, state, errorText }: Too
               </span>
             </span>
           ) : isOutputError ? (
-            <span className="text-red-300">{errorText ?? "Tool error"}</span>
+            <span className="truncate text-red-300">{errorText ?? "Tool error"}</span>
           ) : (
             <span
-              className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
+              className={`truncate rounded px-1.5 py-0.5 text-[10px] font-medium ${
                 summary?.isError
                   ? "bg-red-500/15 text-red-300"
                   : "bg-emerald-500/10 text-emerald-300"
