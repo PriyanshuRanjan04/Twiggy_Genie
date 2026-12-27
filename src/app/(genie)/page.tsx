@@ -2,44 +2,53 @@
 
 import { useCallback, useEffect, useState } from "react";
 import {
+  AuthScreen,
+  type AuthenticatedUser,
+} from "@/app/(genie)/components/AuthScreen";
+import {
   CartPanel,
   type CartState,
   type LiveOrderStatus,
 } from "@/app/(genie)/components/CartPanel";
 import { ChatPanel } from "@/app/(genie)/components/ChatPanel";
 
-interface SessionProfile {
-  city: string;
-  diet: "VEG" | "JAIN" | "EGGETARIAN" | "NONVEG";
-  allergens: string;
-  budget: number;
-}
-
 const STORAGE_TOKEN_KEY = "twiggy_genie_token";
 const STORAGE_PROFILE_KEY = "twiggy_genie_profile";
 
-const DEFAULT_PROFILE: SessionProfile = {
-  city: "Bengaluru",
-  diet: "VEG",
-  allergens: "peanuts",
-  budget: 500,
-};
-
 export default function GeniePage() {
   const [token, setToken] = useState<string>("");
-  const [profile, setProfile] = useState<SessionProfile>(DEFAULT_PROFILE);
-  const [budgetInput, setBudgetInput] = useState<string>(String(DEFAULT_PROFILE.budget));
-  const [showSessionForm, setShowSessionForm] = useState(false);
-  const [showManualToken, setShowManualToken] = useState(false);
-  const [manualToken, setManualToken] = useState("");
-  const [creatingSession, setCreatingSession] = useState(false);
-  const [sessionError, setSessionError] = useState<string | null>(null);
+  const [user, setUser] = useState<AuthenticatedUser | null>(null);
+  const [restoringSession, setRestoringSession] = useState(true);
+  const [authNotice, setAuthNotice] = useState<string | null>(null);
+  const [showProfileModal, setShowProfileModal] = useState(false);
 
   const [cart, setCart] = useState<CartState | null>(null);
   const [cartLoading, setCartLoading] = useState(false);
   const [lastOrderId, setLastOrderId] = useState<string | null>(null);
   const [liveOrder, setLiveOrder] = useState<LiveOrderStatus | null>(null);
-  const [hydrated, setHydrated] = useState(false);
+
+  const clearSessionStorage = useCallback(() => {
+    try {
+      localStorage.removeItem(STORAGE_TOKEN_KEY);
+      localStorage.removeItem(STORAGE_PROFILE_KEY);
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+
+  const handleSignOut = useCallback(
+    (notice?: string) => {
+      clearSessionStorage();
+      setToken("");
+      setUser(null);
+      setCart(null);
+      setLastOrderId(null);
+      setLiveOrder(null);
+      setShowProfileModal(false);
+      setAuthNotice(notice ?? null);
+    },
+    [clearSessionStorage],
+  );
 
   const fetchCart = useCallback(async (activeToken: string) => {
     if (!activeToken) return;
@@ -48,6 +57,10 @@ export default function GeniePage() {
       const res = await fetch("/api/cart", {
         headers: { Authorization: `Bearer ${activeToken}` },
       });
+      if (res.status === 401) {
+        handleSignOut("Your session expired. Please log in again.");
+        return;
+      }
       if (res.ok) {
         const data = (await res.json()) as CartState;
         setCart(data);
@@ -55,7 +68,80 @@ export default function GeniePage() {
     } finally {
       setCartLoading(false);
     }
-  }, []);
+  }, [handleSignOut]);
+
+  const handleAuthenticated = useCallback(
+    (nextToken: string, nextUser: AuthenticatedUser) => {
+      setToken(nextToken);
+      setUser(nextUser);
+      setAuthNotice(null);
+      setLastOrderId(null);
+      setLiveOrder(null);
+      setCart(null);
+      setShowProfileModal(false);
+      try {
+        localStorage.setItem(STORAGE_TOKEN_KEY, nextToken);
+        localStorage.setItem(STORAGE_PROFILE_KEY, JSON.stringify(nextUser));
+      } catch {
+        // ignore storage errors
+      }
+      void fetchCart(nextToken);
+    },
+    [fetchCart],
+  );
+
+  // Restore and validate any persisted session on initial load via GET /api/auth/me
+  useEffect(() => {
+    let cancelled = false;
+
+    async function restoreSession() {
+      let savedToken = "";
+      try {
+        savedToken = localStorage.getItem(STORAGE_TOKEN_KEY) ?? "";
+      } catch {
+        savedToken = "";
+      }
+
+      if (!savedToken) {
+        if (!cancelled) setRestoringSession(false);
+        return;
+      }
+
+      try {
+        const res = await fetch("/api/auth/me", {
+          headers: { Authorization: `Bearer ${savedToken}` },
+        });
+        if (!res.ok) {
+          if (!cancelled) {
+            handleSignOut("Your previous session expired. Please log in again.");
+          }
+          return;
+        }
+        const data = (await res.json()) as { user: AuthenticatedUser };
+        if (!cancelled && data.user) {
+          setToken(savedToken);
+          setUser(data.user);
+          try {
+            localStorage.setItem(STORAGE_PROFILE_KEY, JSON.stringify(data.user));
+          } catch {
+            // ignore storage errors
+          }
+          void fetchCart(savedToken);
+        }
+      } catch {
+        if (!cancelled) {
+          handleSignOut("Could not verify your saved session. Please log in again.");
+        }
+      } finally {
+        if (!cancelled) setRestoringSession(false);
+      }
+    }
+
+    void restoreSession();
+    return () => {
+      cancelled = true;
+    };
+  }, [fetchCart, handleSignOut]);
 
   // G3: Live order tracking pushed over SSE from /api/orders/[id]/stream (auto-reconnects across 50s stream windows until terminal)
   useEffect(() => {
@@ -108,7 +194,6 @@ export default function GeniePage() {
         }
 
         if (reachedTerminal || cancelled || controller.signal.aborted) return;
-        // Stream window ended before terminal state; pause briefly and reconnect
         await new Promise<void>((resolve) => {
           const timer = setTimeout(resolve, 2000);
           controller.signal.addEventListener(
@@ -129,77 +214,6 @@ export default function GeniePage() {
       controller.abort();
     };
   }, [token, lastOrderId]);
-
-  const handleCreateSession = useCallback(
-    async (nextProfile: SessionProfile, rawBudget: string) => {
-      const parsedBudget = Number(rawBudget.trim());
-      if (!Number.isInteger(parsedBudget) || parsedBudget < 1) {
-        setSessionError("Please enter a positive whole number for Default Budget.");
-        return;
-      }
-
-      const finalProfile: SessionProfile = { ...nextProfile, budget: parsedBudget };
-      setCreatingSession(true);
-      setSessionError(null);
-      try {
-        const res = await fetch("/api/eval/token", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            city: finalProfile.city.trim() || "Bengaluru",
-            diet: finalProfile.diet,
-            allergens: finalProfile.allergens
-              .split(",")
-              .map((a) => a.trim())
-              .filter(Boolean),
-            budget: parsedBudget,
-          }),
-        });
-        const data = (await res.json()) as { token?: string; error?: string };
-        if (!res.ok || !data.token) {
-          throw new Error(data.error ?? "Failed to mint test session token.");
-        }
-
-        setToken(data.token);
-        setProfile(finalProfile);
-        setBudgetInput(String(parsedBudget));
-        setLastOrderId(null);
-        setLiveOrder(null);
-        setCart(null);
-        setShowSessionForm(false);
-        setShowManualToken(false);
-        localStorage.setItem(STORAGE_TOKEN_KEY, data.token);
-        localStorage.setItem(STORAGE_PROFILE_KEY, JSON.stringify(finalProfile));
-        void fetchCart(data.token);
-      } catch (err) {
-        setSessionError(err instanceof Error ? err.message : "Could not start session.");
-      } finally {
-        setCreatingSession(false);
-      }
-    },
-    [fetchCart],
-  );
-
-  useEffect(() => {
-    const savedToken = localStorage.getItem(STORAGE_TOKEN_KEY) ?? "";
-    const savedProfileRaw = localStorage.getItem(STORAGE_PROFILE_KEY);
-    if (savedProfileRaw) {
-      try {
-        const saved = JSON.parse(savedProfileRaw) as SessionProfile;
-        setProfile(saved);
-        if (typeof saved.budget === "number" && saved.budget >= 1) {
-          setBudgetInput(String(saved.budget));
-        }
-      } catch {
-        // ignore malformed saved profile
-      }
-    }
-    if (savedToken) {
-      setToken(savedToken);
-      void fetchCart(savedToken);
-    }
-    setHydrated(true);
-  }, [fetchCart]);
 
   const handleCartUpdated = useCallback(() => {
     void fetchCart(token);
@@ -225,21 +239,7 @@ export default function GeniePage() {
     }
   }, [token]);
 
-  function handleUseManualToken(e: React.FormEvent) {
-    e.preventDefault();
-    const trimmed = manualToken.trim().replace(/^Bearer\s+/i, "");
-    if (!trimmed) return;
-    setToken(trimmed);
-    setManualToken("");
-    setLastOrderId(null);
-    setLiveOrder(null);
-    setShowSessionForm(false);
-    setShowManualToken(false);
-    localStorage.setItem(STORAGE_TOKEN_KEY, trimmed);
-    void fetchCart(trimmed);
-  }
-
-  const isSessionModalOpen = showSessionForm || (hydrated && !token);
+  const isAuthenticated = Boolean(token && user);
 
   return (
     <div className="relative flex h-screen flex-col overflow-hidden bg-[#0c0b0a] text-stone-100">
@@ -256,187 +256,138 @@ export default function GeniePage() {
           <h1 className="text-base font-semibold tracking-tight text-white">Twiggy Genie</h1>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          {token && (
+        {isAuthenticated && user && (
+          <div className="flex flex-wrap items-center gap-2">
             <div className="hidden items-center gap-1.5 rounded-full border border-stone-800 bg-stone-900/80 px-3 py-1 text-[11px] text-stone-300 md:flex">
-              <span className="font-medium text-stone-100">{profile.city}</span>
+              <span className="font-medium text-stone-100">{user.city}</span>
               <span className="text-stone-600">·</span>
-              <span className="font-medium text-orange-300">{profile.diet}</span>
+              <span className="font-medium text-orange-300">{user.diet}</span>
               <span className="text-stone-600">·</span>
-              <span className="text-stone-400">avoid: {profile.allergens.trim() || "none"}</span>
+              <span className="text-stone-400">
+                avoid: {user.allergens.length > 0 ? user.allergens.join(", ") : "none"}
+              </span>
               <span className="text-stone-600">·</span>
-              <span className="tabular-nums text-stone-200">₹{profile.budget}</span>
+              <span className="tabular-nums text-stone-200">₹{user.defaultBudget}</span>
             </div>
-          )}
-          <button
-            type="button"
-            onClick={() => {
-              setSessionError(null);
-              setShowSessionForm((prev) => !prev);
-            }}
-            className="rounded-lg border border-stone-700/80 bg-stone-900 px-3 py-1.5 text-xs font-medium text-stone-200 transition hover:border-stone-600 hover:bg-stone-800"
-          >
-            {token ? "Session & Profile" : "Start Session"}
-          </button>
-        </div>
+
+            <button
+              type="button"
+              onClick={() => setShowProfileModal(true)}
+              className="rounded-lg border border-stone-700/80 bg-stone-900 px-3 py-1.5 text-xs font-medium text-stone-200 transition hover:border-stone-600 hover:bg-stone-800"
+            >
+              {user.isEvalUser ? "Test Session" : user.email.split("@")[0]}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => handleSignOut()}
+              className="rounded-lg border border-stone-700/80 bg-stone-900 px-3 py-1.5 text-xs font-medium text-stone-300 transition hover:border-red-500/50 hover:bg-red-950/30 hover:text-red-200"
+            >
+              Sign Out
+            </button>
+          </div>
+        )}
       </header>
 
-      {isSessionModalOpen && (
+      {/* Account & Profile modal (when already logged in) */}
+      {isAuthenticated && user && showProfileModal && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"
-          onClick={() => {
-            if (token) setShowSessionForm(false);
-          }}
+          onClick={() => setShowProfileModal(false)}
         >
           <div
             role="dialog"
             aria-modal="true"
-            aria-labelledby="session-modal-title"
-            className="w-full max-w-md space-y-4 rounded-2xl border border-stone-800 bg-stone-950 p-5 shadow-2xl shadow-black/60"
+            aria-labelledby="account-modal-title"
+            className="genie-enter w-full max-w-md space-y-4 rounded-2xl border border-stone-800 bg-stone-950 p-5 shadow-2xl shadow-black/60"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-start justify-between gap-3">
               <div>
                 <h2
-                  id="session-modal-title"
+                  id="account-modal-title"
                   className="text-sm font-semibold tracking-tight text-white"
                 >
                   Session &amp; Profile
                 </h2>
                 <p className="mt-0.5 text-xs text-stone-400">
-                  Set your delivery preferences to start ordering with Genie.
+                  {user.isEvalUser ? "Quick test session (no account)" : user.email}
                 </p>
               </div>
-              {token && (
-                <button
-                  type="button"
-                  onClick={() => setShowSessionForm(false)}
-                  aria-label="Close session settings"
-                  className="rounded-lg px-2 py-1 text-sm text-stone-400 transition hover:bg-stone-800 hover:text-white"
-                >
-                  ✕
-                </button>
-              )}
-            </div>
-
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                void handleCreateSession(profile, budgetInput);
-              }}
-              className="space-y-3.5"
-            >
-              <div className="grid grid-cols-2 gap-3">
-                <label className="text-[11px] font-medium text-stone-400">
-                  City
-                  <select
-                    value={profile.city}
-                    onChange={(e) => setProfile({ ...profile, city: e.target.value })}
-                    className="mt-1 w-full rounded-lg border border-stone-700 bg-stone-900 px-2.5 py-2 text-xs text-white focus:border-orange-500 focus:outline-none"
-                  >
-                    {["Bengaluru", "Mumbai", "Delhi", "Hyderabad", "Chennai", "Pune"].map((c) => (
-                      <option key={c} value={c}>
-                        {c}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <label className="text-[11px] font-medium text-stone-400">
-                  Diet
-                  <select
-                    value={profile.diet}
-                    onChange={(e) =>
-                      setProfile({
-                        ...profile,
-                        diet: e.target.value as SessionProfile["diet"],
-                      })
-                    }
-                    className="mt-1 w-full rounded-lg border border-stone-700 bg-stone-900 px-2.5 py-2 text-xs text-white focus:border-orange-500 focus:outline-none"
-                  >
-                    <option value="VEG">VEG</option>
-                    <option value="JAIN">JAIN</option>
-                    <option value="EGGETARIAN">EGGETARIAN</option>
-                    <option value="NONVEG">NONVEG</option>
-                  </select>
-                </label>
-                <label className="text-[11px] font-medium text-stone-400">
-                  Allergens (comma-separated)
-                  <input
-                    type="text"
-                    value={profile.allergens}
-                    onChange={(e) => setProfile({ ...profile, allergens: e.target.value })}
-                    placeholder="peanuts, gluten"
-                    className="mt-1 w-full rounded-lg border border-stone-700 bg-stone-900 px-2.5 py-2 text-xs text-white placeholder-stone-500 focus:border-orange-500 focus:outline-none"
-                  />
-                </label>
-                <label className="text-[11px] font-medium text-stone-400">
-                  Default Budget (₹)
-                  <input
-                    type="number"
-                    min={1}
-                    step={1}
-                    value={budgetInput}
-                    onChange={(e) => setBudgetInput(e.target.value)}
-                    placeholder="500"
-                    className="mt-1 w-full rounded-lg border border-stone-700 bg-stone-900 px-2.5 py-2 text-xs tabular-nums text-white placeholder-stone-500 focus:border-orange-500 focus:outline-none"
-                  />
-                </label>
-              </div>
-              {sessionError && (
-                <p className="rounded-lg border border-red-500/30 bg-red-950/30 px-2.5 py-1.5 text-xs text-red-200">
-                  {sessionError}
-                </p>
-              )}
-              <button
-                type="submit"
-                disabled={creatingSession}
-                className="w-full rounded-xl bg-gradient-to-r from-orange-600 to-amber-600 py-2 text-xs font-semibold text-white transition hover:from-orange-500 hover:to-amber-500 disabled:opacity-50"
-              >
-                {creatingSession ? "Creating session…" : "Start Fresh Session"}
-              </button>
-            </form>
-
-            <div className="border-t border-stone-800/80 pt-3">
               <button
                 type="button"
-                onClick={() => setShowManualToken((prev) => !prev)}
-                aria-expanded={showManualToken}
-                className="flex items-center gap-1.5 text-[11px] font-medium text-stone-400 transition hover:text-stone-200"
+                onClick={() => setShowProfileModal(false)}
+                aria-label="Close profile dialog"
+                className="rounded-lg px-2 py-1 text-sm text-stone-400 transition hover:bg-stone-800 hover:text-white"
               >
-                <span>{showManualToken ? "▾" : "▸"}</span>
-                <span>Advanced: use existing token</span>
+                ✕
               </button>
-
-              {showManualToken && (
-                <form onSubmit={handleUseManualToken} className="mt-3 space-y-2.5">
-                  <p className="text-[11px] text-stone-500">
-                    Paste a Supabase Auth JWT or an eval token from{" "}
-                    <code className="text-stone-300">POST /api/eval/token</code>.
-                  </p>
-                  <textarea
-                    value={manualToken}
-                    onChange={(e) => setManualToken(e.target.value)}
-                    rows={3}
-                    placeholder="eyJhbGciOiJIUzI1NiIs..."
-                    className="w-full rounded-lg border border-stone-700 bg-stone-900 p-2.5 font-mono text-xs text-white placeholder-stone-500 focus:border-orange-500 focus:outline-none"
-                  />
-                  <button
-                    type="submit"
-                    disabled={!manualToken.trim()}
-                    className="w-full rounded-xl border border-stone-700 bg-stone-900 py-2 text-xs font-semibold text-stone-200 transition hover:bg-stone-800 disabled:opacity-50"
-                  >
-                    Connect Token
-                  </button>
-                </form>
-              )}
             </div>
+
+            <div className="space-y-2 rounded-xl border border-stone-800 bg-stone-900/50 p-3.5 text-xs">
+              <div className="flex items-center justify-between gap-3">
+                <span className="text-stone-400">Account type</span>
+                <span
+                  className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                    user.isEvalUser
+                      ? "bg-amber-500/15 text-amber-300"
+                      : "bg-emerald-500/15 text-emerald-300"
+                  }`}
+                >
+                  {user.isEvalUser ? "Quick Test" : "Registered"}
+                </span>
+              </div>
+              <div className="flex items-center justify-between gap-3">
+                <span className="text-stone-400">City</span>
+                <span className="font-medium text-stone-100">{user.city}</span>
+              </div>
+              <div className="flex items-center justify-between gap-3">
+                <span className="text-stone-400">Diet</span>
+                <span className="font-medium text-orange-300">{user.diet}</span>
+              </div>
+              <div className="flex items-center justify-between gap-3">
+                <span className="text-stone-400">Allergens</span>
+                <span className="font-medium text-stone-100">
+                  {user.allergens.length > 0 ? user.allergens.join(", ") : "none"}
+                </span>
+              </div>
+              <div className="flex items-center justify-between gap-3">
+                <span className="text-stone-400">Default budget</span>
+                <span className="font-medium tabular-nums text-stone-100">
+                  ₹{user.defaultBudget}
+                </span>
+              </div>
+              <div className="flex items-start justify-between gap-3">
+                <span className="shrink-0 text-stone-400">Address</span>
+                <span className="text-right font-medium text-stone-200">{user.address}</span>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => handleSignOut()}
+              className="w-full rounded-xl border border-red-500/40 bg-red-950/30 py-2 text-xs font-semibold text-red-200 transition hover:border-red-500/70 hover:bg-red-950/50"
+            >
+              Sign Out
+            </button>
           </div>
         </div>
       )}
 
-      <main className="relative z-10 grid min-h-0 w-full flex-1 gap-4 p-4 lg:grid-cols-[1fr_360px]">
-        {token ? (
-          <>
+      <main className="relative z-10 flex min-h-0 w-full flex-1 flex-col p-4">
+        {restoringSession ? (
+          <div className="flex flex-1 flex-col items-center justify-center gap-3 text-center">
+            <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl border border-stone-800 bg-stone-900">
+              <span className="inline-flex gap-0.5">
+                <span className="genie-dot h-1.5 w-1.5 rounded-full bg-orange-400" />
+                <span className="genie-dot h-1.5 w-1.5 rounded-full bg-orange-400" />
+                <span className="genie-dot h-1.5 w-1.5 rounded-full bg-orange-400" />
+              </span>
+            </span>
+            <p className="text-xs text-stone-400">Restoring your session…</p>
+          </div>
+        ) : isAuthenticated ? (
+          <div className="grid min-h-0 w-full flex-1 gap-4 lg:grid-cols-[1fr_360px]">
             <ChatPanel
               token={token}
               liveOrder={liveOrder}
@@ -451,14 +402,13 @@ export default function GeniePage() {
               onRefresh={handleCartUpdated}
               onClear={() => void handleClearCart()}
             />
-          </>
+          </div>
         ) : (
-          <div className="col-span-full flex flex-col items-center justify-center rounded-2xl border border-dashed border-stone-800 bg-stone-950/50 text-center">
-            <span className="mb-2 text-2xl">✨</span>
-            <p className="text-sm font-medium text-stone-200">Start a session to talk to Genie</p>
-            <p className="mt-1 text-xs text-stone-500">
-              Choose your city, diet, allergens, and budget above to begin.
-            </p>
+          <div className="flex min-h-0 flex-1 flex-col items-center overflow-y-auto px-2 py-6">
+            <AuthScreen
+              onAuthenticated={handleAuthenticated}
+              initialNotice={authNotice}
+            />
           </div>
         )}
       </main>
