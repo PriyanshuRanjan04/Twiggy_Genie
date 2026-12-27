@@ -99,4 +99,22 @@ The remote Twiggy MCP server runs over **Streamable HTTP** at **`/mcp`** (rewrit
 
 ## Evals
 
+Executed via `npx tsx evals/run-evals.ts` against the live Groq model (`openai/gpt-oss-120b`), real Postgres database, and Phase 6 guardrails (full per-intent logs saved in `evals/results.json`).
+
+| Metric | Value |
+| --- | --- |
+| Model | `openai/gpt-oss-120b` |
+| Intents Run | 26 / 40 |
+| Task Success Rate | 53.8% (14/26) |
+| Constraint Violations (actual) | 0 (none) |
+| Near-Misses (blocked by guardrails) | 0 (none) |
+| Average Tool Calls / Intent | 1.88 |
+| Average Latency | 39,704 ms |
+| Total Estimated Cost | $0.048357 |
+| Average Cost / Intent | $0.001860 |
+
+*Pricing source: Groq `openai/gpt-oss-120b` — $0.33/1M input tokens, $0.17/1M cached input tokens, $0.71/1M output tokens.*
+
+Intents `#22–#26` failed due to Groq free-tier daily rate limit (100 RPD exhausted), `#10`, `#12`, and `#17` gave safe valid replies missed by the strict refusal/alternative regex heuristic, `#15` and `#19` exhausted the 8-step tool loop returning an empty reply, and `#2` and `#5` asked a clarifying question instead of searching directly.
+
 ## Architecture

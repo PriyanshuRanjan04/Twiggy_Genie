@@ -55,7 +55,28 @@ export function createGenieTools(
       inputSchema: searchRestaurantsInputSchema,
       execute: async (input) => {
         try {
-          return await runSearchRestaurants(user, input);
+          const result = await runSearchRestaurants(user, input);
+          // Compact payload to stay safely within Groq free-tier 8k TPM context limits
+          const topRestaurants = result.restaurants.slice(0, 8).map((r) => ({
+            id: r.id,
+            name: r.name,
+            city: r.city,
+            cuisine: r.cuisine,
+            rating: r.rating,
+            eta: r.eta,
+            priceBand: r.priceBand,
+            matchingDishCount: r.matchingDishCount,
+            description: r.description,
+          }));
+          return {
+            restaurants: topRestaurants,
+            meta: {
+              totalMatchingRestaurants: result.meta.count,
+              returned: topRestaurants.length,
+              excludedAllergens: result.meta.excludedAllergens,
+              travelIncluded: result.meta.travelIncluded,
+            },
+          };
         } catch (err) {
           return serializeToolError(err);
         }
@@ -68,7 +89,42 @@ export function createGenieTools(
       inputSchema: getMenuInputSchema,
       execute: async (input) => {
         try {
-          return await runGetMenu(user, input);
+          const result = await runGetMenu(user, input);
+          // Prioritize Jain-friendly dishes for JAIN users before compacting to top 12
+          const sorted =
+            user.diet === "JAIN"
+              ? [...result.dishes].sort(
+                  (a, b) => Number(b.jainFriendly) - Number(a.jainFriendly) || b.rating - a.rating,
+                )
+              : result.dishes;
+          const topDishes = sorted.slice(0, 12).map((d) => ({
+            id: d.id,
+            name: d.name,
+            vegType: d.vegType,
+            jainFriendly: d.jainFriendly,
+            spiceLevel: d.spiceLevel,
+            allergens: d.allergens,
+            price: d.price,
+            prepMinutes: d.prepMinutes,
+            rating: d.rating,
+          }));
+          return {
+            restaurant: {
+              id: result.restaurant.id,
+              name: result.restaurant.name,
+              city: result.restaurant.city,
+              cuisine: result.restaurant.cuisine,
+              rating: result.restaurant.rating,
+              isOpen: result.restaurant.isOpen,
+              description: result.restaurant.description,
+            },
+            dishes: topDishes,
+            meta: {
+              totalMatchingDishes: result.meta.count,
+              returned: topDishes.length,
+              excludedAllergens: result.meta.excludedAllergens,
+            },
+          };
         } catch (err) {
           return serializeToolError(err);
         }
