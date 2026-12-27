@@ -1,6 +1,5 @@
 import { requireUser } from "@/lib/auth";
-import { prisma } from "@/lib/db";
-import { syncOrderStatus } from "@/lib/simulator";
+import { CommerceError, getOrderForUser } from "@/lib/commerce";
 
 export async function GET(
   req: Request,
@@ -11,50 +10,15 @@ export async function GET(
     if (auth.response) return auth.response;
 
     const { id } = await context.params;
-    const order = await prisma.order.findUnique({
-      where: { id },
-      include: {
-        restaurant: {
-          select: {
-            id: true,
-            name: true,
-            city: true,
-            cuisine: true,
-            isOpen: true,
-          },
-        },
-        items: {
-          include: {
-            dish: {
-              select: {
-                id: true,
-                name: true,
-                vegType: true,
-                prepMinutes: true,
-              },
-            },
-          },
-        },
-      },
-    });
-
-    if (!order) {
-      return Response.json({ error: `Order "${id}" not found.` }, { status: 404 });
-    }
-
-    if (order.userId !== auth.user.id) {
-      return Response.json({ error: "Forbidden: you cannot access this order." }, { status: 403 });
-    }
-
-    const progress = await syncOrderStatus(order);
-    return Response.json({
-      order: {
-        ...order,
-        status: progress.status,
-      },
-      progress,
-    });
+    const result = await getOrderForUser(auth.user, id);
+    return Response.json(result);
   } catch (err) {
+    if (err instanceof CommerceError) {
+      return Response.json(
+        { error: err.message, code: err.code, ...(err.details ?? {}) },
+        { status: err.status },
+      );
+    }
     console.error("[GET /api/orders/[id]]", err);
     return Response.json({ error: "Internal server error loading order." }, { status: 500 });
   }

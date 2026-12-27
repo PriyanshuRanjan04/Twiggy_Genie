@@ -78,6 +78,19 @@ curl http://localhost:3000/api/cart \
 
 ## MCP Tools
 
+The remote Twiggy MCP server runs over **Streamable HTTP** at **`/mcp`** (rewritten to `/api/mcp`) and requires a per-user `Authorization: Bearer <token>` header (works with both Supabase Auth JWTs and `/api/eval/token` JWTs). All 8 tools have typed Zod input and output schemas and share the same underlying logic in `src/lib/commerce.ts` and `src/lib/guardrails.ts`.
+
+| Tool | Input Shape | Output Shape |
+| --- | --- | --- |
+| `search_restaurants` | `{ cuisine?, veg?: "veg" \| "egg" \| "nonveg", maxPrice?, minRating?, city?, includeClosed?, excludeAllergens? }` | `{ restaurants: [{ id, name, city, cuisine, description, lat, lng, rating, openHours, isOpen, priceBand, eta, etaDetails, dishCount, matchingDishCount }], meta }` |
+| `get_menu` | `{ restaurantId, vegType?: "veg" \| "egg" \| "nonveg", maxSpiceLevel?, maxPrice?, excludeAllergens? }` | `{ restaurant, dishes: [{ id, restaurantId, name, vegType, jainFriendly, spiceLevel, allergens, price, prepMinutes, rating }], meta }` |
+| `add_to_cart` | `{ dishId, quantity?: number }` *(enforces allergen, diet & single-restaurant checks in code)* | `{ cartId, restaurantId, restaurant, items, itemCount, totalPrice, updatedAt }` |
+| `view_cart` | `{}` | `{ cartId, restaurantId, restaurant, items, itemCount, totalPrice, updatedAt }` |
+| `preview_order` | `{}` *(validates open restaurant & available dishes; flags `requiresConfirmation: true` above ₹2,000; mints 5-min `confirmationId`)* | `{ confirmationId, items, total, expiresAt, requiresConfirmation, restaurantId, restaurantName, exceedsDefaultBudget, budgetNote? }` |
+| `place_order` | `{ confirmationId }` *(required, unexpired, one-time-use token from `preview_order`)* | `{ orderId, status, totalPrice, restaurantId, restaurantName, itemCount, createdAt }` |
+| `track_order` | `{ orderId }` *(ownership-checked; uses live timestamp simulator)* | `{ orderId, status, nextStatus, restaurantName, totalPrice, elapsedSeconds, estimatedMinutesRemaining, isTerminal, updatedAt }` |
+| `cancel_order` | `{ orderId }` *(allowed only while `PLACED` or `ACCEPTED`)* | `{ orderId, previousStatus, status, message }` |
+
 ## Evals
 
 ## Architecture
