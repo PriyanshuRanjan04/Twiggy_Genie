@@ -24,106 +24,204 @@ export interface CartState {
   totalPrice: number;
 }
 
+export interface LiveOrderStatus {
+  orderId: string;
+  status: string;
+  nextStatus: string | null;
+  restaurantName: string;
+  estimatedMinutesRemaining: number;
+  isTerminal: boolean;
+}
+
 export interface CartPanelProps {
   cart: CartState | null;
   loading: boolean;
   lastOrderId: string | null;
+  liveOrder: LiveOrderStatus | null;
   onRefresh: () => void;
   onClear: () => void;
 }
 
-const VEG_BADGE: Record<CartItemView["vegType"], string> = {
-  VEG: "border-emerald-500 text-emerald-400",
-  EGG: "border-amber-500 text-amber-400",
-  NONVEG: "border-red-500 text-red-400",
+const VEG_STYLE: Record<
+  CartItemView["vegType"],
+  { border: string; dot: string; label: string }
+> = {
+  VEG: { border: "border-emerald-500/80", dot: "bg-emerald-400", label: "Veg" },
+  EGG: { border: "border-amber-500/80", dot: "bg-amber-400", label: "Egg" },
+  NONVEG: { border: "border-red-500/80", dot: "bg-red-400", label: "Non-Veg" },
 };
 
-export function CartPanel({ cart, loading, lastOrderId, onRefresh, onClear }: CartPanelProps) {
+const ORDER_STEPS = ["PLACED", "ACCEPTED", "PREPARING", "OUT_FOR_DELIVERY", "DELIVERED"];
+
+export function CartPanel({
+  cart,
+  loading,
+  lastOrderId,
+  liveOrder,
+  onRefresh,
+  onClear,
+}: CartPanelProps) {
   const items = cart?.items ?? [];
   const totalPrice = cart?.totalPrice ?? 0;
   const overThreshold = totalPrice > 2000;
 
+  const activeOrderStatus = liveOrder?.status ?? null;
+  const activeStepIdx = activeOrderStatus ? ORDER_STEPS.indexOf(activeOrderStatus) : -1;
+
   return (
-    <aside className="flex h-full flex-col rounded-xl border border-neutral-800 bg-neutral-950/90 p-4">
-      <div className="flex items-center justify-between border-b border-neutral-800 pb-3">
-        <div>
-          <h2 className="text-sm font-semibold text-neutral-100">Live Cart</h2>
-          <p className="text-xs text-neutral-400">
-            {cart?.restaurant ? cart.restaurant.name : "No items added yet"}
+    <aside className="flex h-full min-h-0 flex-col overflow-hidden rounded-2xl border border-stone-800/90 bg-stone-950/90 shadow-xl shadow-black/30">
+      <div className="flex items-center justify-between border-b border-stone-800/80 bg-stone-900/40 px-4 py-3.5">
+        <div className="min-w-0">
+          <div className="flex items-center gap-2">
+            <h2 className="text-sm font-semibold tracking-tight text-stone-100">Live Cart</h2>
+            {(cart?.itemCount ?? 0) > 0 && (
+              <span className="rounded-full bg-orange-500/15 px-2 py-0.5 text-[10px] font-semibold tabular-nums text-orange-300">
+                {cart?.itemCount}
+              </span>
+            )}
+          </div>
+          <p className="mt-0.5 truncate text-xs text-stone-400">
+            {cart?.restaurant ? (
+              <span className="inline-flex items-center gap-1.5">
+                <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+                {cart.restaurant.name}
+              </span>
+            ) : (
+              "Ready for your order"
+            )}
           </p>
         </div>
         <button
           type="button"
           onClick={onRefresh}
           disabled={loading}
-          className="rounded-md border border-neutral-700 px-2 py-1 text-xs text-neutral-300 transition hover:bg-neutral-800 disabled:opacity-50"
+          className="rounded-lg border border-stone-700/80 bg-stone-900 px-2.5 py-1 text-[11px] font-medium text-stone-300 transition hover:border-stone-600 hover:bg-stone-800 disabled:opacity-50"
         >
           {loading ? "Syncing…" : "Refresh"}
         </button>
       </div>
 
-      <div className="flex-1 overflow-y-auto py-3">
+      <div className="flex-1 overflow-y-auto px-4 py-3.5">
         {items.length === 0 ? (
-          <p className="py-8 text-center text-xs text-neutral-500">
-            Your cart is empty. Ask Genie to search restaurants and add a dish.
-          </p>
+          <div className="flex h-full flex-col items-center justify-center px-3 py-8 text-center">
+            <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-2xl border border-stone-800 bg-stone-900/70 text-xl">
+              🍽️
+            </div>
+            <p className="text-sm font-medium text-stone-200">Your cart is empty</p>
+            <p className="mt-1 text-xs leading-relaxed text-stone-500">
+              Ask Genie for something spicy, vegetarian, or Jain — safe dishes sync here live as
+              they are added.
+            </p>
+            <div className="mt-4 rounded-lg border border-stone-800/80 bg-stone-900/40 px-3 py-2 text-[11px] text-stone-400">
+              Guardrails active: allergen, diet &amp; ₹2,000 confirmation checks enforced in code.
+            </div>
+          </div>
         ) : (
           <ul className="space-y-2.5">
-            {items.map((item) => (
-              <li
-                key={item.id}
-                className="flex items-start justify-between gap-2 rounded-lg border border-neutral-800/80 bg-neutral-900/50 p-2.5"
-              >
-                <div className="min-w-0">
-                  <div className="flex items-center gap-1.5">
-                    <span
-                      className={`inline-block rounded border px-1 text-[10px] font-medium leading-4 ${VEG_BADGE[item.vegType]}`}
-                    >
-                      {item.vegType}
-                    </span>
-                    <span className="truncate text-sm font-medium text-neutral-100">
-                      {item.name}
+            {items.map((item) => {
+              const style = VEG_STYLE[item.vegType];
+              return (
+                <li
+                  key={item.id}
+                  className="group rounded-xl border border-stone-800/80 bg-stone-900/50 p-3 transition hover:border-stone-700/80"
+                >
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="flex min-w-0 items-start gap-2.5">
+                      <span
+                        title={style.label}
+                        className={`mt-1 flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-[3px] border ${style.border}`}
+                      >
+                        <span className={`h-1.5 w-1.5 rounded-full ${style.dot}`} />
+                      </span>
+                      <div className="min-w-0">
+                        <p className="truncate text-sm font-medium text-stone-100">{item.name}</p>
+                        <p className="mt-0.5 text-xs tabular-nums text-stone-400">
+                          ₹{item.price} <span className="text-stone-600">×</span>{" "}
+                          <span className="font-semibold text-stone-200">{item.quantity}</span>
+                        </p>
+                      </div>
+                    </div>
+                    <span className="shrink-0 text-sm font-semibold tabular-nums text-stone-100">
+                      ₹{item.lineTotal}
                     </span>
                   </div>
-                  <p className="mt-1 text-xs text-neutral-400">
-                    ₹{item.price} × {item.quantity}
-                  </p>
-                </div>
-                <span className="shrink-0 text-sm font-semibold text-neutral-100">
-                  ₹{item.lineTotal}
-                </span>
-              </li>
-            ))}
+                </li>
+              );
+            })}
           </ul>
         )}
       </div>
 
-      <div className="space-y-2.5 border-t border-neutral-800 pt-3">
+      <div className="space-y-3 border-t border-stone-800/80 bg-stone-900/30 p-4">
         {overThreshold && (
-          <div className="rounded-lg border border-amber-500/40 bg-amber-950/30 px-2.5 py-2 text-xs text-amber-200">
-            Total exceeds ₹2,000 — Genie must ask for explicit confirmation before placing this
-            order.
+          <div className="flex items-start gap-2 rounded-xl border border-amber-500/35 bg-amber-950/30 px-3 py-2 text-xs leading-snug text-amber-200">
+            <span className="mt-0.5 shrink-0">⚠️</span>
+            <span>
+              Total exceeds <strong className="font-semibold">₹2,000</strong>. Genie will ask for
+              explicit confirmation before ordering.
+            </span>
           </div>
         )}
 
-        <div className="flex items-center justify-between text-sm">
-          <span className="text-neutral-400">Total ({cart?.itemCount ?? 0} items)</span>
-          <span className="text-base font-bold text-white">₹{totalPrice}</span>
+        <div className="flex items-baseline justify-between">
+          <span className="text-xs font-medium uppercase tracking-wider text-stone-400">
+            Subtotal ({cart?.itemCount ?? 0})
+          </span>
+          <span className="text-xl font-bold tabular-nums tracking-tight text-white">
+            ₹{totalPrice}
+          </span>
         </div>
 
         {items.length > 0 && (
           <button
             type="button"
             onClick={onClear}
-            className="w-full rounded-lg border border-neutral-700 py-1.5 text-xs font-medium text-neutral-300 transition hover:border-red-500/50 hover:bg-red-950/30 hover:text-red-200"
+            className="w-full rounded-xl border border-stone-700/80 bg-stone-900/70 py-2 text-xs font-medium text-stone-300 transition hover:border-red-500/45 hover:bg-red-950/30 hover:text-red-200"
           >
             Clear Cart
           </button>
         )}
 
-        {lastOrderId && (
-          <div className="rounded-lg border border-emerald-500/30 bg-emerald-950/30 px-2.5 py-2 text-xs text-emerald-200">
-            Latest order placed: <span className="font-mono">{lastOrderId}</span>
+        {(liveOrder || lastOrderId) && (
+          <div className="rounded-xl border border-emerald-500/25 bg-emerald-950/20 p-3 text-xs">
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-semibold text-emerald-300">
+                {liveOrder ? "Live Order Tracking" : "Order Placed"}
+              </span>
+              {liveOrder && (
+                <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-200">
+                  {liveOrder.status.replaceAll("_", " ")}
+                </span>
+              )}
+            </div>
+            <p className="mt-1 truncate font-mono text-[10px] text-emerald-200/80">
+              #{liveOrder?.orderId ?? lastOrderId}
+            </p>
+            {liveOrder && (
+              <>
+                <div className="mt-2.5 flex gap-1">
+                  {ORDER_STEPS.map((step, i) => (
+                    <span
+                      key={step}
+                      className={`h-1.5 flex-1 rounded-full transition ${
+                        liveOrder.status === "CANCELLED"
+                          ? "bg-red-500/60"
+                          : i <= activeStepIdx
+                            ? "bg-emerald-400"
+                            : "bg-stone-800"
+                      }`}
+                    />
+                  ))}
+                </div>
+                <p className="mt-1.5 text-[11px] text-stone-400">
+                  {liveOrder.isTerminal
+                    ? liveOrder.status === "DELIVERED"
+                      ? "Delivered! Enjoy your meal."
+                      : "Order cancelled."
+                    : `~${liveOrder.estimatedMinutesRemaining} min remaining · ${liveOrder.restaurantName}`}
+                </p>
+              </>
+            )}
           </div>
         )}
       </div>

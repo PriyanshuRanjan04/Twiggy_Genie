@@ -48,9 +48,21 @@ function extractToolPart(part: UIMessage["parts"][number]): ExtractedToolPart | 
 }
 
 const STARTER_PROMPTS = [
-  "Order something spicy veg under ₹300 in Bengaluru",
-  "Show me top-rated South Indian restaurants",
-  "What's in my cart right now?",
+  {
+    icon: "🌶️",
+    label: "Spicy & Budget",
+    prompt: "Order something spicy veg under ₹350 in Bengaluru",
+  },
+  {
+    icon: "🥘",
+    label: "Top Rated",
+    prompt: "Show me top-rated South Indian restaurants",
+  },
+  {
+    icon: "🧺",
+    label: "Check Cart",
+    prompt: "What's in my cart right now?",
+  },
 ];
 
 export function ChatPanel({ token, onCartUpdated, onOrderPlaced }: ChatPanelProps) {
@@ -75,6 +87,11 @@ export function ChatPanel({ token, onCartUpdated, onOrderPlaced }: ChatPanelProp
   });
 
   const isStreaming = status === "submitted" || status === "streaming";
+  const lastMessage = messages[messages.length - 1];
+  const waitingForFirstToken =
+    status === "submitted" ||
+    (status === "streaming" &&
+      (!lastMessage || lastMessage.role !== "assistant" || lastMessage.parts.length === 0));
 
   // Refresh live cart whenever add_to_cart or place_order completes
   useEffect(() => {
@@ -124,26 +141,36 @@ export function ChatPanel({ token, onCartUpdated, onOrderPlaced }: ChatPanelProp
   }
 
   return (
-    <section className="flex h-full flex-col rounded-xl border border-neutral-800 bg-neutral-950/90">
-      <div ref={scrollRef} className="flex-1 space-y-4 overflow-y-auto p-4">
+    <section className="flex h-full min-h-0 flex-col overflow-hidden rounded-2xl border border-stone-800/90 bg-stone-950/90 shadow-xl shadow-black/30">
+      <div ref={scrollRef} className="flex-1 space-y-5 overflow-y-auto px-5 py-5">
         {messages.length === 0 ? (
-          <div className="flex h-full flex-col items-center justify-center gap-4 text-center">
-            <div>
-              <h2 className="text-lg font-semibold text-white">Chat with Genie</h2>
-              <p className="mt-1 max-w-md text-xs text-neutral-400">
-                Ask for food by cuisine, spice, budget, or diet. Allergens and confirmation rules
-                are enforced directly in code.
+          <div className="flex h-full flex-col items-center justify-center gap-6 px-4 text-center">
+            <div className="flex flex-col items-center">
+              <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-gradient-to-br from-orange-500 to-amber-600 text-xl font-bold text-white shadow-lg shadow-orange-900/40">
+                G
+              </div>
+              <h2 className="text-xl font-semibold tracking-tight text-stone-100">
+                What are you craving today?
+              </h2>
+              <p className="mt-1.5 max-w-md text-xs leading-relaxed text-stone-400">
+                Describe your cuisine, spice level, budget, or diet. Genie searches live menus,
+                explains every tool call inline, and enforces your allergen and confirmation rules
+                in code.
               </p>
             </div>
-            <div className="flex flex-wrap justify-center gap-2">
-              {STARTER_PROMPTS.map((prompt) => (
+            <div className="grid w-full max-w-xl gap-2.5 sm:grid-cols-3">
+              {STARTER_PROMPTS.map((item) => (
                 <button
-                  key={prompt}
+                  key={item.prompt}
                   type="button"
-                  onClick={() => void sendMessage({ text: prompt })}
-                  className="rounded-full border border-neutral-700 bg-neutral-900 px-3 py-1.5 text-xs text-neutral-200 transition hover:border-orange-500/60 hover:bg-neutral-800"
+                  onClick={() => void sendMessage({ text: item.prompt })}
+                  className="group rounded-xl border border-stone-800 bg-stone-900/60 p-3 text-left transition hover:border-orange-500/50 hover:bg-stone-900"
                 >
-                  {prompt}
+                  <span className="text-base">{item.icon}</span>
+                  <p className="mt-1.5 text-xs font-semibold text-stone-100 group-hover:text-orange-300">
+                    {item.label}
+                  </p>
+                  <p className="mt-0.5 text-[11px] leading-snug text-stone-400">{item.prompt}</p>
                 </button>
               ))}
             </div>
@@ -154,71 +181,99 @@ export function ChatPanel({ token, onCartUpdated, onOrderPlaced }: ChatPanelProp
             return (
               <div
                 key={message.id}
-                className={`flex flex-col ${isUser ? "items-end" : "items-start"}`}
+                className={`flex gap-3 ${isUser ? "justify-end" : "justify-start"}`}
               >
-                <span className="mb-1 text-[10px] font-medium uppercase tracking-wider text-neutral-500">
-                  {isUser ? "You" : "Genie"}
-                </span>
-                <div
-                  className={`max-w-[88%] rounded-xl px-3.5 py-2.5 text-sm leading-relaxed ${
-                    isUser
-                      ? "bg-orange-600 text-white"
-                      : "border border-neutral-800 bg-neutral-900 text-neutral-100"
-                  }`}
-                >
-                  {message.parts.map((part, idx) => {
-                    if (part.type === "text") {
-                      return (
-                        <p key={`${message.id}-text-${idx}`} className="whitespace-pre-wrap">
-                          {part.text}
-                        </p>
-                      );
-                    }
+                {!isUser && (
+                  <div className="mt-5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-gradient-to-br from-orange-500 to-amber-600 text-xs font-bold text-white shadow-sm">
+                    G
+                  </div>
+                )}
+                <div className={`flex max-w-[85%] flex-col ${isUser ? "items-end" : "items-start"}`}>
+                  <span className="mb-1 px-1 text-[10px] font-medium uppercase tracking-wider text-stone-500">
+                    {isUser ? "You" : "Genie"}
+                  </span>
+                  <div
+                    className={`rounded-2xl px-4 py-2.5 text-sm leading-relaxed ${
+                      isUser
+                        ? "rounded-tr-sm bg-gradient-to-br from-orange-600 to-amber-600 text-white shadow-md shadow-orange-950/40"
+                        : "w-full rounded-tl-sm border border-stone-800/90 bg-stone-900/75 text-stone-100"
+                    }`}
+                  >
+                    {message.parts.map((part, idx) => {
+                      if (part.type === "text") {
+                        return (
+                          <p
+                            key={`${message.id}-text-${idx}`}
+                            className="mt-1 whitespace-pre-wrap first:mt-0"
+                          >
+                            {part.text}
+                          </p>
+                        );
+                      }
 
-                    const toolPart = extractToolPart(part);
-                    if (toolPart) {
-                      return (
-                        <ToolCallTrace
-                          key={toolPart.toolCallId || `${message.id}-tool-${idx}`}
-                          toolName={toolPart.toolName}
-                          input={toolPart.input}
-                          output={toolPart.output}
-                          state={toolPart.state}
-                          errorText={toolPart.errorText}
-                        />
-                      );
-                    }
+                      const toolPart = extractToolPart(part);
+                      if (toolPart) {
+                        return (
+                          <ToolCallTrace
+                            key={toolPart.toolCallId || `${message.id}-tool-${idx}`}
+                            toolName={toolPart.toolName}
+                            input={toolPart.input}
+                            output={toolPart.output}
+                            state={toolPart.state}
+                            errorText={toolPart.errorText}
+                          />
+                        );
+                      }
 
-                    return null;
-                  })}
+                      return null;
+                    })}
+                  </div>
                 </div>
               </div>
             );
           })
         )}
 
+        {isStreaming && (
+          <div className="flex items-center gap-2.5 px-1 text-xs text-stone-400">
+            <span className="inline-flex h-6 w-6 items-center justify-center rounded-md border border-stone-800 bg-stone-900">
+              <span className="inline-flex gap-0.5">
+                <span className="genie-dot h-1.5 w-1.5 rounded-full bg-orange-400" />
+                <span className="genie-dot h-1.5 w-1.5 rounded-full bg-orange-400" />
+                <span className="genie-dot h-1.5 w-1.5 rounded-full bg-orange-400" />
+              </span>
+            </span>
+            <span>
+              {waitingForFirstToken ? "Genie is thinking…" : "Genie is streaming a reply…"}
+            </span>
+          </div>
+        )}
+
         {error && (
-          <div className="rounded-lg border border-red-500/40 bg-red-950/40 px-3 py-2 text-xs text-red-200">
-            Error: {error.message}
+          <div className="rounded-xl border border-red-500/40 bg-red-950/35 px-3.5 py-2.5 text-xs text-red-200">
+            <span className="font-semibold">Error:</span> {error.message}
           </div>
         )}
       </div>
 
-      <form onSubmit={handleSubmit} className="border-t border-neutral-800 p-3">
-        <div className="flex items-center gap-2">
+      <form
+        onSubmit={handleSubmit}
+        className="border-t border-stone-800/80 bg-stone-900/35 px-4 py-3"
+      >
+        <div className="flex items-center gap-2 rounded-xl border border-stone-700/80 bg-stone-900/90 p-1.5 transition focus-within:border-orange-500/70 focus-within:ring-2 focus-within:ring-orange-500/20">
           <input
             type="text"
             value={inputValue}
             onChange={(e) => setInputValue(e.target.value)}
             placeholder='Try: "order something spicy under ₹300" or "make it two"...'
             disabled={isStreaming}
-            className="flex-1 rounded-lg border border-neutral-700 bg-neutral-900 px-3 py-2 text-sm text-white placeholder-neutral-500 focus:border-orange-500 focus:outline-none disabled:opacity-60"
+            className="flex-1 bg-transparent px-2.5 py-1.5 text-sm text-stone-100 placeholder-stone-500 focus:outline-none disabled:opacity-60"
           />
           {isStreaming ? (
             <button
               type="button"
               onClick={() => void stop()}
-              className="rounded-lg border border-neutral-700 px-4 py-2 text-sm font-medium text-neutral-200 transition hover:bg-neutral-800"
+              className="rounded-lg border border-stone-600 bg-stone-800 px-4 py-1.5 text-xs font-semibold text-stone-100 transition hover:bg-stone-700"
             >
               Stop
             </button>
@@ -226,12 +281,15 @@ export function ChatPanel({ token, onCartUpdated, onOrderPlaced }: ChatPanelProp
             <button
               type="submit"
               disabled={!inputValue.trim()}
-              className="rounded-lg bg-orange-600 px-4 py-2 text-sm font-medium text-white transition hover:bg-orange-500 disabled:opacity-50"
+              className="rounded-lg bg-gradient-to-r from-orange-600 to-amber-600 px-4 py-1.5 text-xs font-semibold text-white shadow-sm transition hover:from-orange-500 hover:to-amber-500 disabled:cursor-not-allowed disabled:opacity-45"
             >
               Send
             </button>
           )}
         </div>
+        <p className="mt-1.5 px-1 text-[10px] text-stone-500">
+          Click any tool trace pill above to inspect raw JSON input and output.
+        </p>
       </form>
     </section>
   );

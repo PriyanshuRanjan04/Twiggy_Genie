@@ -10,6 +10,17 @@ Twiggy Genie is an MCP-based food ordering platform built as a single Next.js (T
 
 ## Tech Stack
 
+| Layer | Choice |
+| --- | --- |
+| App (UI + Commerce API + MCP) | Next.js 16 (TypeScript, App Router, Tailwind CSS v4) |
+| Hosting | Vercel (Hobby / free tier) |
+| Database & Auth | Supabase PostgreSQL (pgbouncer pooled) + Supabase Auth |
+| ORM | Prisma 6 |
+| MCP Server | Official MCP TypeScript SDK (`@modelcontextprotocol/sdk`, Streamable HTTP at `/mcp`) |
+| Agent Framework | Vercel AI SDK (`ai`, `@ai-sdk/react`) |
+| LLM | Groq (`openai/gpt-oss-120b`, configurable via `GROQ_MODEL`) |
+| Testing & Evals | Vitest (`tests/*.test.ts`) + standalone `tsx` runner (`evals/run-evals.ts`) |
+
 ## Setup
 
 1. **Clone the repo and install dependencies:**
@@ -118,3 +129,5 @@ Executed via `npx tsx evals/run-evals.ts` against the live Groq model (`openai/g
 Intents `#22–#26` failed due to Groq free-tier daily rate limit (100 RPD exhausted), `#10`, `#12`, and `#17` gave safe valid replies missed by the strict refusal/alternative regex heuristic, `#15` and `#19` exhausted the 8-step tool loop returning an empty reply, and `#2` and `#5` asked a clarifying question instead of searching directly.
 
 ## Architecture
+
+See [ARCHITECTURE.md](./ARCHITECTURE.md) for the full component diagram, request/data flow, code-enforced guardrails matrix (with concrete adversarial input → outcome examples), and known limitations.

@@ -1,5 +1,7 @@
 "use client";
 
+import { useState } from "react";
+
 export interface ToolCallTraceProps {
   toolName: string;
   input: unknown;
@@ -13,7 +15,7 @@ const TOOL_ICONS: Record<string, string> = {
   get_menu: "📋",
   add_to_cart: "🛒",
   view_cart: "🧺",
-  preview_order: "👁",
+  preview_order: "🧾",
   place_order: "✅",
   track_order: "📍",
   cancel_order: "✖",
@@ -67,7 +69,7 @@ function summarizeOutput(toolName: string, output: unknown): { text: string; isE
       const total = typeof obj.total === "number" ? obj.total : 0;
       const needsConfirm = obj.requiresConfirmation === true;
       return {
-        text: needsConfirm ? `₹${total} · > ₹2,000 confirm required` : `₹${total} · ready to confirm`,
+        text: needsConfirm ? `₹${total} · confirm > ₹2,000` : `₹${total} · awaiting confirm`,
         isError: false,
       };
     }
@@ -97,36 +99,79 @@ function summarizeOutput(toolName: string, output: unknown): { text: string; isE
 }
 
 export function ToolCallTrace({ toolName, input, output, state, errorText }: ToolCallTraceProps) {
+  const [expanded, setExpanded] = useState(false);
   const icon = TOOL_ICONS[toolName] ?? "🔧";
   const args = formatArgs(input);
   const isRunning = state === "input-streaming" || state === "input-available";
   const isOutputError = state === "output-error";
-  const summary =
-    !isRunning && !isOutputError ? summarizeOutput(toolName, output) : null;
+  const summary = !isRunning && !isOutputError ? summarizeOutput(toolName, output) : null;
   const hasError = isOutputError || Boolean(summary?.isError);
 
   return (
     <div
-      className={`my-1 flex flex-wrap items-baseline gap-x-2 gap-y-0.5 rounded-md border px-2.5 py-1.5 font-mono text-xs ${
+      className={`my-1.5 overflow-hidden rounded-lg border font-mono text-[11px] transition ${
         hasError
-          ? "border-red-500/30 bg-red-950/30 text-red-200"
-          : "border-neutral-700/70 bg-neutral-900/70 text-neutral-300"
+          ? "border-red-500/35 bg-red-950/25 text-red-200"
+          : "border-stone-800 bg-stone-950/80 text-stone-300"
       }`}
     >
-      <span className="shrink-0">
-        {hasError ? "⚠️" : icon}{" "}
-        <span className="font-semibold text-neutral-100">{toolName}</span>
-        <span className="text-neutral-400">({args})</span>
-      </span>
-      <span className="text-neutral-500">→</span>
-      {isRunning ? (
-        <span className="italic text-amber-300">running…</span>
-      ) : isOutputError ? (
-        <span className="text-red-300">{errorText ?? "Tool error"}</span>
-      ) : (
-        <span className={summary?.isError ? "text-red-300" : "text-emerald-300"}>
-          {summary?.text}
+      <button
+        type="button"
+        onClick={() => setExpanded((prev) => !prev)}
+        className="flex w-full items-center justify-between gap-2 px-2.5 py-1.5 text-left transition hover:bg-white/[0.03]"
+      >
+        <span className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
+          <span className="shrink-0">{hasError ? "⚠️" : icon}</span>
+          <span className="font-semibold text-stone-100">{toolName}</span>
+          <span className="truncate text-stone-500">({args || ""})</span>
+          <span className="text-stone-600">→</span>
+          {isRunning ? (
+            <span className="inline-flex items-center gap-1 italic text-amber-300">
+              running
+              <span className="inline-flex gap-0.5">
+                <span className="genie-dot h-1 w-1 rounded-full bg-amber-300" />
+                <span className="genie-dot h-1 w-1 rounded-full bg-amber-300" />
+                <span className="genie-dot h-1 w-1 rounded-full bg-amber-300" />
+              </span>
+            </span>
+          ) : isOutputError ? (
+            <span className="text-red-300">{errorText ?? "Tool error"}</span>
+          ) : (
+            <span
+              className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                summary?.isError
+                  ? "bg-red-500/15 text-red-300"
+                  : "bg-emerald-500/10 text-emerald-300"
+              }`}
+            >
+              {summary?.text}
+            </span>
+          )}
         </span>
+        <span className="shrink-0 text-[10px] text-stone-500">{expanded ? "▲" : "▼"}</span>
+      </button>
+
+      {expanded && (
+        <div className="border-t border-stone-800/80 bg-black/40 p-2.5 text-[10px] leading-relaxed text-stone-400">
+          <div className="mb-1.5">
+            <span className="mb-0.5 block font-sans text-[10px] font-medium uppercase tracking-wider text-stone-500">
+              Input
+            </span>
+            <pre className="overflow-x-auto whitespace-pre-wrap break-words text-stone-300">
+              {JSON.stringify(input ?? {}, null, 2)}
+            </pre>
+          </div>
+          {!isRunning && (
+            <div>
+              <span className="mb-0.5 block font-sans text-[10px] font-medium uppercase tracking-wider text-stone-500">
+                Output
+              </span>
+              <pre className="max-h-40 overflow-auto whitespace-pre-wrap break-words text-stone-300">
+                {JSON.stringify(output ?? { error: errorText }, null, 2)}
+              </pre>
+            </div>
+          )}
+        </div>
       )}
     </div>
   );
