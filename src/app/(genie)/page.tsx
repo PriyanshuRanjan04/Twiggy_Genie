@@ -10,7 +10,10 @@ import {
   type CartState,
   type LiveOrderStatus,
 } from "@/app/(genie)/components/CartPanel";
-import { ChatPanel } from "@/app/(genie)/components/ChatPanel";
+import {
+  ChatPanel,
+  type QueuedChatPrompt,
+} from "@/app/(genie)/components/ChatPanel";
 
 const STORAGE_TOKEN_KEY = "twiggy_genie_token";
 const STORAGE_PROFILE_KEY = "twiggy_genie_profile";
@@ -26,6 +29,8 @@ export default function GeniePage() {
   const [cartLoading, setCartLoading] = useState(false);
   const [lastOrderId, setLastOrderId] = useState<string | null>(null);
   const [liveOrder, setLiveOrder] = useState<LiveOrderStatus | null>(null);
+  const [queuedPrompt, setQueuedPrompt] = useState<QueuedChatPrompt | null>(null);
+  const [isChatStreaming, setIsChatStreaming] = useState(false);
 
   const clearSessionStorage = useCallback(() => {
     try {
@@ -44,6 +49,8 @@ export default function GeniePage() {
       setCart(null);
       setLastOrderId(null);
       setLiveOrder(null);
+      setQueuedPrompt(null);
+      setIsChatStreaming(false);
       setShowProfileModal(false);
       setAuthNotice(notice ?? null);
     },
@@ -223,6 +230,14 @@ export default function GeniePage() {
     setLastOrderId((prev) => (prev === orderId ? prev : orderId));
   }, []);
 
+  const handleSendChatPrompt = useCallback((text: string) => {
+    setQueuedPrompt({ id: Date.now() + Math.random(), text });
+  }, []);
+
+  const handleQueuedPromptHandled = useCallback(() => {
+    setQueuedPrompt(null);
+  }, []);
+
   const handleClearCart = useCallback(async () => {
     if (!token) return;
     setCartLoading(true);
@@ -391,6 +406,9 @@ export default function GeniePage() {
             <ChatPanel
               token={token}
               liveOrder={liveOrder}
+              queuedPrompt={queuedPrompt}
+              onQueuedPromptHandled={handleQueuedPromptHandled}
+              onStreamingChange={setIsChatStreaming}
               onCartUpdated={handleCartUpdated}
               onOrderPlaced={handleOrderPlaced}
             />
@@ -399,8 +417,10 @@ export default function GeniePage() {
               loading={cartLoading}
               lastOrderId={lastOrderId}
               liveOrder={liveOrder}
+              chatBusy={isChatStreaming}
               onRefresh={handleCartUpdated}
               onClear={() => void handleClearCart()}
+              onSendPrompt={handleSendChatPrompt}
             />
           </div>
         ) : (

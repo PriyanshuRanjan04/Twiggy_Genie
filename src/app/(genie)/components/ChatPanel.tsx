@@ -6,6 +6,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import type { LiveOrderStatus } from "@/app/(genie)/components/CartPanel";
+import {
+  MenuResultsStrip,
+  type MenuDishItem,
+} from "@/app/(genie)/components/MenuResultsStrip";
 import { OrderConfirmationCard } from "@/app/(genie)/components/OrderConfirmationCard";
 import {
   RestaurantResultsStrip,
@@ -13,9 +17,17 @@ import {
 } from "@/app/(genie)/components/RestaurantResultsStrip";
 import { ToolCallTrace } from "@/app/(genie)/components/ToolCallTrace";
 
+export interface QueuedChatPrompt {
+  id: number;
+  text: string;
+}
+
 export interface ChatPanelProps {
   token: string;
   liveOrder: LiveOrderStatus | null;
+  queuedPrompt?: QueuedChatPrompt | null;
+  onQueuedPromptHandled?: () => void;
+  onStreamingChange?: (streaming: boolean) => void;
   onCartUpdated: () => void;
   onOrderPlaced: (orderId: string) => void;
 }
@@ -124,9 +136,62 @@ function extractSearchRestaurants(output: unknown): RestaurantSearchItem[] {
     }));
 }
 
-export function ChatPanel({ token, liveOrder, onCartUpdated, onOrderPlaced }: ChatPanelProps) {
+function extractMenuResult(
+  output: unknown,
+): { restaurantName?: string; dishes: MenuDishItem[] } {
+  if (!output || typeof output !== "object") return { dishes: [] };
+  const obj = output as Record<string, unknown>;
+  if (obj.error === true || !Array.isArray(obj.dishes)) return { dishes: [] };
+
+  const restaurant =
+    obj.restaurant && typeof obj.restaurant === "object"
+      ? (obj.restaurant as Record<string, unknown>)
+      : null;
+  const restaurantName =
+    restaurant && typeof restaurant.name === "string" ? restaurant.name : undefined;
+
+  const dishes = obj.dishes
+    .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === "object"))
+    .filter(
+      (item) =>
+        typeof item.id === "string" &&
+        typeof item.name === "string" &&
+        typeof item.price === "number",
+    )
+    .map((item): MenuDishItem => ({
+      id: item.id as string,
+      name: item.name as string,
+      vegType:
+        item.vegType === "EGG"
+          ? "EGG"
+          : item.vegType === "NONVEG"
+            ? "NONVEG"
+            : "VEG",
+      jainFriendly: typeof item.jainFriendly === "boolean" ? item.jainFriendly : undefined,
+      spiceLevel: typeof item.spiceLevel === "number" ? item.spiceLevel : undefined,
+      allergens: Array.isArray(item.allergens)
+        ? item.allergens.filter((a): a is string => typeof a === "string")
+        : undefined,
+      price: item.price as number,
+      prepMinutes: typeof item.prepMinutes === "number" ? item.prepMinutes : undefined,
+      rating: typeof item.rating === "number" ? item.rating : undefined,
+    }));
+
+  return { restaurantName, dishes };
+}
+
+export function ChatPanel({
+  token,
+  liveOrder,
+  queuedPrompt,
+  onQueuedPromptHandled,
+  onStreamingChange,
+  onCartUpdated,
+  onOrderPlaced,
+}: ChatPanelProps) {
   const [inputValue, setInputValue] = useState("");
   const seenToolCallsRef = useRef<Set<string>>(new Set());
+  const handledPromptIdRef = useRef<number | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const contentRef = useRef<HTMLDivElement | null>(null);
   const nearBottomRef = useRef(true);
@@ -229,13 +294,37 @@ export function ChatPanel({ token, liveOrder, onCartUpdated, onOrderPlaced }: Ch
     el.style.height = `${Math.min(el.scrollHeight, 128)}px`;
   }, [inputValue]);
 
+  const sendPrompt = useCallback(
+    async (text: string) => {
+      const trimmed = text.trim();
+      if (!trimmed || isStreaming) return;
+      nearBottomRef.current = true;
+      await sendMessage({ text: trimmed });
+    },
+    [isStreaming, sendMessage],
+  );
+
+  // Sync streaming state upward so external cards (CartPanel) disable cleanly while busy
+  useEffect(() => {
+    onStreamingChange?.(isStreaming);
+  }, [isStreaming, onStreamingChange]);
+
+  // Execute prompts triggered by cards outside ChatPanel (CartPanel item/order cards) via the SAME send path
+  useEffect(() => {
+    if (!queuedPrompt) return;
+    if (handledPromptIdRef.current === queuedPrompt.id) return;
+    if (isStreaming) return;
+    handledPromptIdRef.current = queuedPrompt.id;
+    onQueuedPromptHandled?.();
+    void sendPrompt(queuedPrompt.text);
+  }, [queuedPrompt, isStreaming, onQueuedPromptHandled, sendPrompt]);
+
   const submitCurrentMessage = useCallback(async () => {
     const text = inputValue.trim();
     if (!text || isStreaming) return;
     setInputValue("");
-    nearBottomRef.current = true;
-    await sendMessage({ text });
-  }, [inputValue, isStreaming, sendMessage]);
+    await sendPrompt(text);
+  }, [inputValue, isStreaming, sendPrompt]);
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -280,8 +369,9 @@ export function ChatPanel({ token, liveOrder, onCartUpdated, onOrderPlaced }: Ch
                 <button
                   key={item.prompt}
                   type="button"
-                  onClick={() => void sendMessage({ text: item.prompt })}
-                  className="group rounded-xl border border-stone-800 bg-stone-900/60 p-3 text-left transition hover:border-orange-500/50 hover:bg-stone-900"
+                  disabled={isStreaming}
+                  onClick={() => void sendPrompt(item.prompt)}
+                  className="group cursor-pointer rounded-xl border border-stone-800 bg-stone-900/60 p-3 text-left transition hover:border-orange-500/50 hover:bg-stone-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-500/50 active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-60"
                 >
                   <span className="text-base">{item.icon}</span>
                   <p className="mt-1.5 text-xs font-semibold text-stone-100 group-hover:text-orange-300">
@@ -428,6 +518,11 @@ export function ChatPanel({ token, liveOrder, onCartUpdated, onOrderPlaced }: Ch
                           toolPart.state === "output-available"
                             ? extractSearchRestaurants(toolPart.output)
                             : [];
+                        const menuResult =
+                          toolPart.toolName === "get_menu" &&
+                          toolPart.state === "output-available"
+                            ? extractMenuResult(toolPart.output)
+                            : { restaurantName: undefined, dishes: [] };
                         const placedOrder =
                           toolPart.toolName === "place_order" &&
                           toolPart.state === "output-available"
@@ -444,7 +539,27 @@ export function ChatPanel({ token, liveOrder, onCartUpdated, onOrderPlaced }: Ch
                               errorText={toolPart.errorText}
                             />
                             {restaurants.length > 0 && (
-                              <RestaurantResultsStrip restaurants={restaurants} />
+                              <RestaurantResultsStrip
+                                restaurants={restaurants}
+                                disabled={isStreaming}
+                                onSelectRestaurant={(restaurant) =>
+                                  void sendPrompt(`Show me the menu for ${restaurant.name}`)
+                                }
+                              />
+                            )}
+                            {menuResult.dishes.length > 0 && (
+                              <MenuResultsStrip
+                                restaurantName={menuResult.restaurantName}
+                                dishes={menuResult.dishes}
+                                disabled={isStreaming}
+                                onSelectDish={(dish, restaurantName) =>
+                                  void sendPrompt(
+                                    restaurantName
+                                      ? `Add ${dish.name} from ${restaurantName} to my cart`
+                                      : `Add ${dish.name} to my cart`,
+                                  )
+                                }
+                              />
                             )}
                             {placedOrder && (
                               <OrderConfirmationCard
@@ -455,6 +570,15 @@ export function ChatPanel({ token, liveOrder, onCartUpdated, onOrderPlaced }: Ch
                                 initialItemCount={placedOrder.itemCount}
                                 initialStatus={placedOrder.status}
                                 liveOrder={liveOrder}
+                                disabled={isStreaming}
+                                onTrackOrder={(orderId) =>
+                                  void sendPrompt(`What's the status of my order ${orderId}?`)
+                                }
+                                onReorderDish={(dishName, restaurantName) =>
+                                  void sendPrompt(
+                                    `Add ${dishName} from ${restaurantName} to my cart`,
+                                  )
+                                }
                               />
                             )}
                           </div>

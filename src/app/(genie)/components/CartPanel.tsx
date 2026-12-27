@@ -40,8 +40,10 @@ export interface CartPanelProps {
   loading: boolean;
   lastOrderId: string | null;
   liveOrder: LiveOrderStatus | null;
+  chatBusy?: boolean;
   onRefresh: () => void;
   onClear: () => void;
+  onSendPrompt?: (text: string) => void;
 }
 
 const VEG_STYLE: Record<
@@ -58,8 +60,10 @@ export function CartPanel({
   loading,
   lastOrderId,
   liveOrder,
+  chatBusy = false,
   onRefresh,
   onClear,
+  onSendPrompt,
 }: CartPanelProps) {
   const items = cart?.items ?? [];
   const totalPrice = cart?.totalPrice ?? 0;
@@ -123,30 +127,46 @@ export function CartPanel({
             {items.map((item) => {
               const style = VEG_STYLE[item.vegType];
               return (
-                <li
-                  key={item.id}
-                  className="group rounded-xl border border-stone-800/80 bg-stone-900/50 p-3 transition hover:border-stone-700/80"
-                >
-                  <div className="flex items-start justify-between gap-3">
-                    <div className="flex min-w-0 items-start gap-2.5">
-                      <span
-                        title={style.label}
-                        className={`mt-1 flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-[3px] border ${style.border}`}
-                      >
-                        <span className={`h-1.5 w-1.5 rounded-full ${style.dot}`} />
-                      </span>
-                      <div className="min-w-0">
-                        <p className="truncate text-sm font-medium text-stone-100">{item.name}</p>
-                        <p className="mt-0.5 text-xs tabular-nums text-stone-400">
-                          ₹{item.price} <span className="text-stone-600">×</span>{" "}
-                          <span className="font-semibold text-stone-200">{item.quantity}</span>
-                        </p>
+                <li key={item.id}>
+                  <button
+                    type="button"
+                    disabled={chatBusy || !onSendPrompt}
+                    onClick={() =>
+                      onSendPrompt?.(
+                        `I want to change the quantity of ${item.name} in my cart (currently ${item.quantity}).`,
+                      )
+                    }
+                    title={`Ask Genie to update or remove ${item.name}`}
+                    className="group w-full cursor-pointer rounded-xl border border-stone-800/80 bg-stone-900/50 p-3 text-left transition hover:border-orange-500/50 hover:bg-stone-900/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-500/50 active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-60"
+                  >
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="flex min-w-0 items-start gap-2.5">
+                        <span
+                          title={style.label}
+                          className={`mt-1 flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-[3px] border ${style.border}`}
+                        >
+                          <span className={`h-1.5 w-1.5 rounded-full ${style.dot}`} />
+                        </span>
+                        <div className="min-w-0">
+                          <p className="truncate text-sm font-medium text-stone-100 group-hover:text-orange-200">
+                            {item.name}
+                          </p>
+                          <p className="mt-0.5 text-xs tabular-nums text-stone-400">
+                            ₹{item.price} <span className="text-stone-600">×</span>{" "}
+                            <span className="font-semibold text-stone-200">{item.quantity}</span>
+                            {onSendPrompt && (
+                              <span className="ml-2 text-[10px] font-medium text-stone-500 transition group-hover:text-orange-300">
+                                Edit in chat →
+                              </span>
+                            )}
+                          </p>
+                        </div>
                       </div>
+                      <span className="shrink-0 text-sm font-semibold tabular-nums text-stone-100">
+                        ₹{item.lineTotal}
+                      </span>
                     </div>
-                    <span className="shrink-0 text-sm font-semibold tabular-nums text-stone-100">
-                      ₹{item.lineTotal}
-                    </span>
-                  </div>
+                  </button>
                 </li>
               );
             })}
@@ -185,9 +205,20 @@ export function CartPanel({
         )}
 
         {(liveOrder || lastOrderId) && (
-          <div className="genie-enter rounded-xl border border-emerald-500/30 bg-emerald-950/25 p-3 text-xs">
+          <button
+            type="button"
+            disabled={chatBusy || !onSendPrompt}
+            onClick={() => {
+              const orderId = liveOrder?.orderId ?? lastOrderId;
+              if (orderId) {
+                onSendPrompt?.(`What's the status of my order ${orderId}?`);
+              }
+            }}
+            title="Ask Genie for the latest status of this order"
+            className="genie-enter group w-full cursor-pointer rounded-xl border border-emerald-500/30 bg-emerald-950/25 p-3 text-left text-xs transition hover:border-emerald-400/60 hover:bg-emerald-950/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/50 active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-60"
+          >
             <div className="flex items-center justify-between gap-2">
-              <span className="font-semibold text-emerald-300">
+              <span className="font-semibold text-emerald-300 group-hover:text-emerald-200">
                 {liveOrder?.status === "DELIVERED"
                   ? "Order Delivered!"
                   : liveOrder?.status === "CANCELLED"
@@ -223,16 +254,23 @@ export function CartPanel({
                     </div>
                   ))}
                 </div>
-                <p className="mt-1.5 text-[11px] text-stone-400">
-                  {liveOrder.isTerminal
-                    ? liveOrder.status === "DELIVERED"
-                      ? "Delivered! Enjoy your meal."
-                      : "Order cancelled."
-                    : `~${liveOrder.estimatedMinutesRemaining} min remaining · ${liveOrder.restaurantName}`}
+                <p className="mt-1.5 flex items-center justify-between gap-2 text-[11px] text-stone-400">
+                  <span className="truncate">
+                    {liveOrder.isTerminal
+                      ? liveOrder.status === "DELIVERED"
+                        ? "Delivered! Enjoy your meal."
+                        : "Order cancelled."
+                      : `~${liveOrder.estimatedMinutesRemaining} min remaining · ${liveOrder.restaurantName}`}
+                  </span>
+                  {onSendPrompt && (
+                    <span className="shrink-0 text-[10px] font-medium text-emerald-300/75 transition group-hover:text-orange-300">
+                      Track →
+                    </span>
+                  )}
                 </p>
               </>
             )}
-          </div>
+          </button>
         )}
       </div>
     </aside>

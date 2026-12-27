@@ -104,7 +104,7 @@ export function ToolCallTrace({ toolName, input, output, state, errorText }: Too
         type="button"
         onClick={() => setExpanded((prev) => !prev)}
         aria-expanded={expanded}
-        className="flex w-full items-center justify-between gap-2 px-2.5 py-1.5 text-left transition hover:bg-white/[0.03]"
+        className="flex w-full cursor-pointer items-center justify-between gap-2 px-2.5 py-1.5 text-left transition hover:bg-white/[0.04] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-orange-500/50"
       >
         <span className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
           <span className="shrink-0">{hasError ? "⚠️" : icon}</span>

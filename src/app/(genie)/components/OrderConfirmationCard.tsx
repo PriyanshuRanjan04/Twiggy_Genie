@@ -57,6 +57,9 @@ export interface OrderConfirmationCardProps {
   initialItemCount: number;
   initialStatus: string;
   liveOrder: LiveOrderStatus | null;
+  disabled?: boolean;
+  onTrackOrder?: (orderId: string) => void;
+  onReorderDish?: (dishName: string, restaurantName: string) => void;
 }
 
 export function OrderConfirmationCard({
@@ -67,6 +70,9 @@ export function OrderConfirmationCard({
   initialItemCount,
   initialStatus,
   liveOrder,
+  disabled = false,
+  onTrackOrder,
+  onReorderDish,
 }: OrderConfirmationCardProps) {
   const [details, setDetails] = useState<OrderApiResponse["order"] | null>(null);
   const [fetchedProgress, setFetchedProgress] = useState<OrderApiResponse["progress"] | null>(null);
@@ -126,8 +132,14 @@ export function OrderConfirmationCard({
           : "border-emerald-500/40 bg-gradient-to-br from-emerald-950/45 via-stone-950 to-stone-950 shadow-emerald-950/25"
       }`}
     >
-      {/* Header */}
-      <div className="flex items-start justify-between gap-3 border-b border-white/10 px-4 py-3.5">
+      {/* Header (clickable to ask status in chat) */}
+      <button
+        type="button"
+        disabled={disabled || !onTrackOrder}
+        onClick={() => onTrackOrder?.(orderId)}
+        title={`Ask Genie for status of order ${orderId}`}
+        className="group flex w-full cursor-pointer items-start justify-between gap-3 border-b border-white/10 px-4 py-3.5 text-left transition hover:bg-white/[0.04] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-orange-500/50 disabled:cursor-not-allowed disabled:opacity-60"
+      >
         <div className="flex items-center gap-3">
           <div
             className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full border ${
@@ -158,7 +170,14 @@ export function OrderConfirmationCard({
                   ? "Order Delivered!"
                   : "Order Placed!"}
             </h3>
-            <p className="mt-0.5 text-xs text-stone-300">{restaurantName}</p>
+            <p className="mt-0.5 text-xs text-stone-300 group-hover:text-white">
+              {restaurantName}
+              {onTrackOrder && (
+                <span className="ml-1.5 text-[10px] font-medium text-emerald-300/70 transition group-hover:text-orange-300">
+                  · Track in chat →
+                </span>
+              )}
+            </p>
           </div>
         </div>
 
@@ -173,7 +192,7 @@ export function OrderConfirmationCard({
         >
           {currentStatus.replaceAll("_", " ")}
         </span>
-      </div>
+      </button>
 
       {/* Order metadata & items */}
       <div className="space-y-3 px-4 py-3.5">
@@ -194,29 +213,41 @@ export function OrderConfirmationCard({
 
         <div className="rounded-xl border border-stone-800/90 bg-black/30 px-3 py-2.5">
           {items.length > 0 ? (
-            <ul className="space-y-2">
+            <ul className="space-y-1">
               {items.map((item) => {
                 const vegStyle = VEG_DOT_STYLE[item.dish.vegType];
                 return (
-                  <li
-                    key={item.id}
-                    className="flex items-center justify-between gap-3 text-xs"
-                  >
-                    <div className="flex min-w-0 items-center gap-2">
-                      <span
-                        title={vegStyle.label}
-                        className={`flex h-3 w-3 shrink-0 items-center justify-center rounded-[2px] border ${vegStyle.border}`}
-                      >
-                        <span className={`h-1.5 w-1.5 rounded-full ${vegStyle.dot}`} />
-                      </span>
-                      <span className="truncate text-stone-100">{item.dish.name}</span>
-                      <span className="shrink-0 tabular-nums text-stone-400">
-                        × {item.quantity}
-                      </span>
-                    </div>
-                    <span className="shrink-0 font-medium tabular-nums text-stone-200">
-                      ₹{item.priceAtOrder * item.quantity}
-                    </span>
+                  <li key={item.id}>
+                    <button
+                      type="button"
+                      disabled={disabled || !onReorderDish}
+                      onClick={() => onReorderDish?.(item.dish.name, restaurantName)}
+                      title={`Add ${item.dish.name} from ${restaurantName} to cart again`}
+                      className="group flex w-full cursor-pointer items-center justify-between gap-3 rounded-lg px-2 py-1.5 text-left text-xs transition hover:bg-white/[0.06] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-500/50 disabled:cursor-not-allowed disabled:opacity-60"
+                    >
+                      <div className="flex min-w-0 items-center gap-2">
+                        <span
+                          title={vegStyle.label}
+                          className={`flex h-3 w-3 shrink-0 items-center justify-center rounded-[2px] border ${vegStyle.border}`}
+                        >
+                          <span className={`h-1.5 w-1.5 rounded-full ${vegStyle.dot}`} />
+                        </span>
+                        <span className="truncate text-stone-100 group-hover:text-orange-200">
+                          {item.dish.name}
+                        </span>
+                        <span className="shrink-0 tabular-nums text-stone-400">
+                          × {item.quantity}
+                        </span>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-2">
+                        <span className="hidden text-[10px] font-medium text-orange-300 group-hover:inline">
+                          + Add
+                        </span>
+                        <span className="font-medium tabular-nums text-stone-200">
+                          ₹{item.priceAtOrder * item.quantity}
+                        </span>
+                      </div>
+                    </button>
                   </li>
                 );
               })}
