@@ -150,61 +150,72 @@ async function main() {
 
     let restaurantCount = 0;
     let restaurantErrors = 0;
+    const batchSize = 10;
 
-    for (const row of restaurantsRaw) {
-      try {
-        const data = parseRestaurant(row);
-        await prisma.restaurant.upsert({
-          where: { id: data.id },
-          update: {
-            name: data.name,
-            city: data.city,
-            cuisine: data.cuisine,
-            description: data.description,
-            lat: data.lat,
-            lng: data.lng,
-            rating: data.rating,
-            openHours: data.openHours,
-            isOpen: data.isOpen,
-            priceBand: data.priceBand,
-          },
-          create: data,
-        });
-        restaurantCount += 1;
-      } catch (err) {
-        restaurantErrors += 1;
-        const message = err instanceof Error ? err.message : String(err);
-        console.error(`[seed:restaurant] Failed for id=${row?.id ?? "unknown"}: ${message}`);
-      }
+    for (let i = 0; i < restaurantsRaw.length; i += batchSize) {
+      const batch = restaurantsRaw.slice(i, i + batchSize);
+      await Promise.all(
+        batch.map(async (row) => {
+          try {
+            const data = parseRestaurant(row);
+            await prisma.restaurant.upsert({
+              where: { id: data.id },
+              update: {
+                name: data.name,
+                city: data.city,
+                cuisine: data.cuisine,
+                description: data.description,
+                lat: data.lat,
+                lng: data.lng,
+                rating: data.rating,
+                openHours: data.openHours,
+                isOpen: data.isOpen,
+                priceBand: data.priceBand,
+              },
+              create: data,
+            });
+            restaurantCount += 1;
+          } catch (err) {
+            restaurantErrors += 1;
+            const message = err instanceof Error ? err.message : String(err);
+            console.error(`[seed:restaurant] Failed for id=${row?.id ?? "unknown"}: ${message}`);
+          }
+        }),
+      );
     }
 
     let dishCount = 0;
     let dishErrors = 0;
 
-    for (const row of dishesRaw) {
-      try {
-        const data = parseDish(row);
-        await prisma.dish.upsert({
-          where: { id: data.id },
-          update: {
-            restaurantId: data.restaurantId,
-            name: data.name,
-            vegType: data.vegType,
-            jainFriendly: data.jainFriendly,
-            spiceLevel: data.spiceLevel,
-            allergens: data.allergens,
-            price: data.price,
-            prepMinutes: data.prepMinutes,
-            rating: data.rating,
-          },
-          create: data,
-        });
-        dishCount += 1;
-      } catch (err) {
-        dishErrors += 1;
-        const message = err instanceof Error ? err.message : String(err);
-        console.error(`[seed:dish] Failed for id=${row?.id ?? "unknown"}: ${message}`);
-      }
+    for (let i = 0; i < dishesRaw.length; i += batchSize) {
+      const batch = dishesRaw.slice(i, i + batchSize);
+      await Promise.all(
+        batch.map(async (row) => {
+          try {
+            const data = parseDish(row);
+            await prisma.dish.upsert({
+              where: { id: data.id },
+              update: {
+                restaurantId: data.restaurantId,
+                name: data.name,
+                vegType: data.vegType,
+                jainFriendly: data.jainFriendly,
+                spiceLevel: data.spiceLevel,
+                allergens: data.allergens,
+                price: data.price,
+                prepMinutes: data.prepMinutes,
+                rating: data.rating,
+              },
+              create: data,
+            });
+            dishCount += 1;
+          } catch (err) {
+            dishErrors += 1;
+            const message = err instanceof Error ? err.message : String(err);
+            console.error(`[seed:dish] Failed for id=${row?.id ?? "unknown"}: ${message}`);
+          }
+        }),
+      );
     }
 
     console.log(
