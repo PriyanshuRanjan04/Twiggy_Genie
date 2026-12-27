@@ -1,12 +1,14 @@
 # Twiggy Genie
 
+> **Live Deployment:** Pending Vercel deployment (currently verified locally at `http://localhost:3000`).
+
 ## Overview
 
 Twiggy Genie is an MCP-based food ordering platform built as a single Next.js (TypeScript) app backed by Supabase Postgres and Prisma. It exposes three surfaces that all share the same business logic (`src/lib/commerce.ts`) and code-enforced guardrails (`src/lib/guardrails.ts`):
 
-1. **Commerce API (`/api/*`)** — REST endpoints for auth, eval tokens, restaurant search, menus, carts, orders, and timestamp-based order status simulation.
+1. **Commerce API (`/api/*`)** — REST endpoints for Supabase Auth signup/login, profile editing (`PATCH /api/users/me`), eval tokens, restaurant search, menus, carts, orders, and timestamp-based order status simulation (plus SSE live tracking at `/api/orders/[id]/stream`).
 2. **Remote MCP Server (`/mcp`)** — Per-user bearer-authenticated Streamable HTTP MCP server exposing 8 typed tools for external AI assistants (Claude Desktop, Cursor, MCP Inspector).
-3. **Genie Web Agent (`/`)** — Streaming chat interface built with the Vercel AI SDK and Groq (`openai/gpt-oss-120b`, configurable via `GROQ_MODEL`) that calls the exact same 8 tool implementations in-process (reusing their Zod schemas directly, no HTTP roundtrip to `/mcp`), shows inline tool-call traces, and keeps a live cart side panel in sync.
+3. **Genie Web Agent (`/`)** — Streaming chat interface built with the Vercel AI SDK (`Groq` primary `openai/gpt-oss-120b` with automatic failover to `Google Gemini Flash` `gemini-3.5-flash-lite`) that calls the exact same 8 tool implementations in-process (reusing their Zod schemas directly, no HTTP roundtrip to `/mcp`). Includes clickable restaurant/dish/cart/order cards, per-item cart removal, collapsible inline tool-call traces, and an order confirmation card updated live over SSE.
 
 ## Tech Stack
 
@@ -18,7 +20,7 @@ Twiggy Genie is an MCP-based food ordering platform built as a single Next.js (T
 | ORM | Prisma 6 |
 | MCP Server | Official MCP TypeScript SDK (`@modelcontextprotocol/sdk`, Streamable HTTP at `/mcp`) |
 | Agent Framework | Vercel AI SDK (`ai`, `@ai-sdk/react`) |
-| LLM | Groq (`openai/gpt-oss-120b`, configurable via `GROQ_MODEL`) |
+| LLM | Groq (`openai/gpt-oss-120b`, configurable via `GROQ_MODEL`) + automatic Google Gemini Flash fallback (`gemini-3.5-flash-lite`) |
 | Testing & Evals | Vitest (`tests/*.test.ts`) + standalone `tsx` runner (`evals/run-evals.ts`) |
 
 ## Setup
@@ -44,7 +46,9 @@ Twiggy Genie is an MCP-based food ordering platform built as a single Next.js (T
    NEXT_PUBLIC_SUPABASE_ANON_KEY=
    SUPABASE_SERVICE_ROLE_KEY=
    GROQ_API_KEY=
+   GROQ_MODEL=
    GEMINI_API_KEY=
+   EVAL_TOKEN_SECRET=
    ```
 
 4. **Apply database migrations:**
@@ -58,6 +62,12 @@ Twiggy Genie is an MCP-based food ordering platform built as a single Next.js (T
    npx prisma db seed
    ```
    This idempotently upserts 120 restaurants (`R001`–`R120`) and 3,000 dishes (`D0001`–`D3000`).
+
+6. **Run locally & verify tests:**
+   ```bash
+   npm run dev
+   npx vitest run   # 4 test files, 26 tests
+   ```
 
 ## Feature Status
 
@@ -123,7 +133,7 @@ Accepted `diet` values: `VEG`, `JAIN`, `EGGETARIAN`, `NONVEG` (case-insensitive)
 }
 ```
 
-Use the returned token in the `Authorization` header for authenticated Commerce API routes (and `/mcp` in Phase 4+):
+Use the returned token in the `Authorization` header for authenticated Commerce API routes, `/api/chat`, and the remote MCP server at `/mcp`:
 
 ```bash
 curl http://localhost:3000/api/cart \
