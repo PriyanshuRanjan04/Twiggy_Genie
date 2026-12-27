@@ -361,50 +361,87 @@ export async function addDishToCartForUser(
     }
   }
 
-  const cart = await prisma.cart.upsert({
-    where: { userId: user.id },
-    update: {},
-    create: { userId: user.id },
-    include: {
-      items: {
-        include: {
-          dish: { select: { restaurantId: true, restaurant: { select: { name: true } } } },
+  await prisma.$transaction(async (tx) => {
+    const cart = await tx.cart.upsert({
+      where: { userId: user.id },
+      update: {},
+      create: { userId: user.id },
+      include: {
+        items: {
+          include: {
+            dish: { select: { restaurantId: true, restaurant: { select: { name: true } } } },
+          },
+          orderBy: { id: "asc" },
         },
       },
-    },
+    });
+
+    if (cart.items.length > 0 && cart.items[0].dish.restaurantId !== dish.restaurantId) {
+      const existingRestaurant = cart.items[0].dish.restaurant.name;
+      throw new CommerceError(
+        "MULTIPLE_RESTAURANTS",
+        409,
+        `Your cart already contains items from "${existingRestaurant}". Clear your cart before adding dishes from "${dish.restaurant.name}".`,
+        {
+          existingRestaurantId: cart.items[0].dish.restaurantId,
+          attemptedRestaurantId: dish.restaurantId,
+        },
+      );
+    }
+
+    const matchingItems = cart.items.filter((item) => item.dishId === dishId);
+    if (matchingItems.length > 0) {
+      // Idempotent upsert: set the exact line quantity on the first row and remove any duplicates
+      const [primaryItem, ...duplicates] = matchingItems;
+      await tx.cartItem.update({
+        where: { id: primaryItem.id },
+        data: { quantity },
+      });
+      if (duplicates.length > 0) {
+        await tx.cartItem.deleteMany({
+          where: { id: { in: duplicates.map((d) => d.id) } },
+        });
+      }
+    } else {
+      await tx.cartItem.create({
+        data: {
+          cartId: cart.id,
+          dishId,
+          quantity,
+        },
+      });
+    }
   });
 
-  if (cart.items.length > 0 && cart.items[0].dish.restaurantId !== dish.restaurantId) {
-    const existingRestaurant = cart.items[0].dish.restaurant.name;
-    throw new CommerceError(
-      "MULTIPLE_RESTAURANTS",
-      409,
-      `Your cart already contains items from "${existingRestaurant}". Clear your cart before adding dishes from "${dish.restaurant.name}".`,
-      {
-        existingRestaurantId: cart.items[0].dish.restaurantId,
-        attemptedRestaurantId: dish.restaurantId,
-      },
-    );
-  }
-
-  const existingItem = cart.items.find((item) => item.dishId === dishId);
-  if (existingItem) {
-    // Upsert semantics: set the line quantity explicitly (never increment)
-    await prisma.cartItem.update({
-      where: { id: existingItem.id },
-      data: { quantity },
-    });
-  } else {
-    await prisma.cartItem.create({
-      data: {
-        cartId: cart.id,
-        dishId,
-        quantity,
-      },
-    });
-  }
-
   return getCartForUser(user.id);
+}
+
+/**
+ * Deletes all cart items and orders belonging to a user (used to roll back
+ * partial DB mutations when an isolated eval/retry attempt aborts mid-turn).
+ */
+export async function clearUserTransientOrderState(userId: string): Promise<void> {
+  await prisma.$transaction([
+    prisma.cartItem.deleteMany({ where: { cart: { userId } } }),
+    prisma.order.deleteMany({ where: { userId } }),
+  ]);
+}
+
+/**
+ * Runs an isolated LLM attempt with automatic rollback of any cart/order mutations
+ * if the attempt throws or aborts partway through tool execution.
+ */
+export async function runWithCartRollback<T>(
+  userId: string,
+  fn: () => Promise<T>,
+): Promise<T> {
+  await clearUserTransientOrderState(userId);
+  try {
+    return await fn();
+  } catch (err) {
+    await clearUserTransientOrderState(userId).catch(() => undefined);
+    throw err;
+  }
 }
 
 export async function removeOrClearCartForUser(userId: string, dishId?: string | null) {

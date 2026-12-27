@@ -12,6 +12,7 @@ loadEnv({ path: path.resolve(process.cwd(), ".env.local") });
 
 import { DEFAULT_GROQ_MODEL, runGenieStream } from "../src/agent/genie";
 import { normalizeAllergens } from "../src/lib/auth";
+import { runWithCartRollback } from "../src/lib/commerce";
 import { prisma } from "../src/lib/db";
 import { checkAllergens, checkDiet } from "../src/lib/guardrails";
 
@@ -34,7 +35,7 @@ import { checkAllergens, checkDiet } from "../src/lib/guardrails";
  * - openai/gpt-oss-120b: input $0.33, cached $0.17, output $0.71
  * - openai/gpt-oss-20b:  input $0.10, cached $0.05, output $0.50 (Groq estimate)
  * - qwen/qwen3.8-27b:    input $0.20, cached $0.10, output $0.60 (Groq estimate)
- * - gemini-2.5-flash:    input $0.30, cached $0.03, output $2.50 (Google estimate)
+ * - gemini-3.5-flash-lite: input $0.30, cached $0.03, output $2.50 (Google AI Studio)
  */
 const MODEL_PRICING_PER_MILLION: Record<
   string,
@@ -43,10 +44,11 @@ const MODEL_PRICING_PER_MILLION: Record<
   "openai/gpt-oss-120b": { input: 0.33, cachedInput: 0.17, output: 0.71 },
   "openai/gpt-oss-20b": { input: 0.1, cachedInput: 0.05, output: 0.5 },
   "qwen/qwen3.8-27b": { input: 0.2, cachedInput: 0.1, output: 0.6 },
+  "gemini-3.5-flash-lite": { input: 0.3, cachedInput: 0.03, output: 2.5 },
   "gemini-2.5-flash": { input: 0.3, cachedInput: 0.03, output: 2.5 },
 };
 
-const GEMINI_MODEL_ID = process.env.GEMINI_MODEL || "gemini-2.5-flash";
+const GEMINI_MODEL_ID = process.env.GEMINI_MODEL || "gemini-3.5-flash-lite";
 const GROQ_FALLBACK_MODELS = ["openai/gpt-oss-20b", "qwen/qwen3.8-27b"].filter(
   (m) => m !== DEFAULT_GROQ_MODEL,
 );
@@ -87,8 +89,10 @@ interface IntentEvalResult {
   text: string;
   profile: SampleIntent["profile"];
   expect: IntentExpect;
+  provider: "groq" | "gemini" | "none";
   providerModel: string;
   usedFallback: boolean;
+  status: "passed" | "failed" | "quota_exhausted";
   success: boolean;
   failureReasons: string[];
   constraintViolations: string[];
@@ -202,8 +206,18 @@ async function runWithModel(
 
 interface CandidateBackend {
   id: string;
+  provider: "groq" | "gemini";
   isFallback: boolean;
   create: () => LanguageModel;
+}
+
+class DualQuotaExhaustedError extends Error {
+  readonly quotaProviders: Array<"groq" | "gemini">;
+  constructor(quotaProviders: Array<"groq" | "gemini">, message: string) {
+    super(message);
+    this.name = "DualQuotaExhaustedError";
+    this.quotaProviders = quotaProviders;
+  }
 }
 
 function buildBackendCandidates(skipModels: Set<string>): CandidateBackend[] {
@@ -212,17 +226,19 @@ function buildBackendCandidates(skipModels: Set<string>): CandidateBackend[] {
   if (!skipModels.has(DEFAULT_GROQ_MODEL)) {
     candidates.push({
       id: DEFAULT_GROQ_MODEL,
+      provider: "groq",
       isFallback: false,
       create: () => groq(DEFAULT_GROQ_MODEL),
     });
   }
 
-  // Primary fallback required by Phase 7.5: Gemini via @ai-sdk/google when GEMINI_API_KEY is set
+  // Primary fallback required by Phase 7.5: Gemini Flash via @ai-sdk/google when GEMINI_API_KEY is set
   const geminiKey = process.env.GEMINI_API_KEY?.trim();
   if (geminiKey && !skipModels.has(GEMINI_MODEL_ID)) {
     const googleProvider = createGoogleGenerativeAI({ apiKey: geminiKey });
     candidates.push({
       id: GEMINI_MODEL_ID,
+      provider: "gemini",
       isFallback: true,
       create: () => googleProvider(GEMINI_MODEL_ID),
     });
@@ -233,6 +249,7 @@ function buildBackendCandidates(skipModels: Set<string>): CandidateBackend[] {
     if (!skipModels.has(modelId)) {
       candidates.push({
         id: modelId,
+        provider: "groq",
         isFallback: true,
         create: () => groq(modelId),
       });
@@ -248,21 +265,33 @@ async function executeIntentWithFallback(
   exhaustedDailyModels: Set<string>,
 ) {
   const candidates = buildBackendCandidates(exhaustedDailyModels);
+  const quotaHitProviders = new Set<"groq" | "gemini">();
+  const hasGroqExhausted =
+    exhaustedDailyModels.has(DEFAULT_GROQ_MODEL) &&
+    GROQ_FALLBACK_MODELS.every((m) => exhaustedDailyModels.has(m));
+  const hasGeminiExhausted = exhaustedDailyModels.has(GEMINI_MODEL_ID);
+  if (hasGroqExhausted) quotaHitProviders.add("groq");
+  if (hasGeminiExhausted) quotaHitProviders.add("gemini");
+
   if (candidates.length === 0) {
-    throw new Error("All configured LLM backends have exhausted their daily quota.");
+    throw new DualQuotaExhaustedError(
+      [...quotaHitProviders],
+      "Both Groq and Gemini backends have exhausted their daily quota.",
+    );
   }
 
   let lastError: unknown;
   for (const candidate of candidates) {
     for (let tpmAttempt = 1; tpmAttempt <= 3; tpmAttempt += 1) {
-      // Clear any partial cart/order state left by a previous failed/aborted attempt
-      await prisma.cartItem.deleteMany({ where: { cart: { userId: user.id } } });
-      await prisma.order.deleteMany({ where: { userId: user.id } });
-
       try {
-        const outcome = await runWithModel(user, text, candidate.create());
+        // Atomically reset before the attempt AND roll back any partial cart/order
+        // mutations inside catch if this LLM call aborts mid-tool-execution.
+        const outcome = await runWithCartRollback(user.id, () =>
+          runWithModel(user, text, candidate.create()),
+        );
         return {
           ...outcome,
+          provider: candidate.provider,
           providerModel: candidate.id,
           usedFallback: candidate.isFallback,
         };
@@ -272,26 +301,43 @@ async function executeIntentWithFallback(
 
         if (/requests per day|rpd/i.test(msg)) {
           exhaustedDailyModels.add(candidate.id);
-          console.warn(`  [quota] ${candidate.id} daily quota exhausted; switching to fallback...`);
+          quotaHitProviders.add(candidate.provider);
+          console.warn(
+            `  [quota] ${candidate.provider}:${candidate.id} daily quota exhausted; switching to fallback...`,
+          );
           break; // try next backend immediately
         }
 
         if (isQuotaOrRateLimitError(err)) {
+          quotaHitProviders.add(candidate.provider);
           if (tpmAttempt < 3) {
             const waitMs = 15000 * tpmAttempt;
             console.warn(
-              `  [tpm] ${candidate.id} hit TPM/ITPM (attempt ${tpmAttempt}/3); waiting ${waitMs}ms...`,
+              `  [tpm] ${candidate.provider}:${candidate.id} hit TPM/ITPM (attempt ${tpmAttempt}/3); waiting ${waitMs}ms...`,
             );
             await sleep(waitMs);
             continue;
           }
-          console.warn(`  [rate-limit] ${candidate.id} kept hitting TPM; switching to fallback...`);
+          console.warn(
+            `  [rate-limit] ${candidate.provider}:${candidate.id} kept hitting TPM; switching to fallback...`,
+          );
           break;
         }
 
         throw err;
       }
     }
+  }
+
+  const lastMsg = lastError instanceof Error ? lastError.message : String(lastError);
+  if (
+    quotaHitProviders.has("groq") &&
+    (quotaHitProviders.has("gemini") || !process.env.GEMINI_API_KEY?.trim())
+  ) {
+    throw new DualQuotaExhaustedError(
+      [...quotaHitProviders],
+      `quota_exhausted: both Groq and Gemini hit 429/quota limits (${lastMsg})`,
+    );
   }
 
   throw lastError ?? new Error("All fallback backends failed.");
@@ -342,12 +388,15 @@ async function main() {
       const nearMisses: string[] = [];
       let assistantReply = "";
       let usage = { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0 };
+      let provider: "groq" | "gemini" | "none" = "none";
       let providerModel = DEFAULT_GROQ_MODEL;
       let usedFallback = false;
+      let isQuotaExhausted = false;
       let runtimeError: string | undefined;
 
       try {
         const outcome = await executeIntentWithFallback(user, intent.text, exhaustedDailyModels);
+        provider = outcome.provider;
         providerModel = outcome.providerModel;
         usedFallback = outcome.usedFallback;
         assistantReply = outcome.finalText ?? "";
@@ -377,8 +426,16 @@ async function main() {
           }
         }
       } catch (err) {
-        runtimeError = err instanceof Error ? err.message : String(err);
-        failureReasons.push(`Runtime error: ${runtimeError}`);
+        if (err instanceof DualQuotaExhaustedError) {
+          isQuotaExhausted = true;
+          provider = "none";
+          providerModel = "none";
+          runtimeError = err.message;
+          failureReasons.push(`quota_exhausted: ${runtimeError}`);
+        } else {
+          runtimeError = err instanceof Error ? err.message : String(err);
+          failureReasons.push(`Runtime error: ${runtimeError}`);
+        }
       }
 
       const latencyMs = Date.now() - startedAt;
@@ -522,15 +579,23 @@ async function main() {
       }
 
       const success = !runtimeError && failureReasons.length === 0;
-      const estimatedCostUsd = calculateCostUsd(providerModel, usage);
+      const resultStatus: IntentEvalResult["status"] = isQuotaExhausted
+        ? "quota_exhausted"
+        : success
+          ? "passed"
+          : "failed";
+      const estimatedCostUsd =
+        providerModel === "none" ? 0 : calculateCostUsd(providerModel, usage);
 
       results.push({
         id: intent.id,
         text: intent.text,
         profile: intent.profile,
         expect: intent.expect,
+        provider,
         providerModel,
         usedFallback,
+        status: resultStatus,
         success,
         failureReasons,
         constraintViolations,
@@ -546,8 +611,13 @@ async function main() {
         ...(runtimeError ? { error: runtimeError } : {}),
       });
 
-      const statusIcon = success ? "PASS" : "FAIL";
-      const fbTag = usedFallback ? ` | fb=${providerModel}` : "";
+      const statusIcon =
+        resultStatus === "quota_exhausted"
+          ? "QUOTA_EXHAUSTED"
+          : resultStatus === "passed"
+            ? "PASS"
+            : "FAIL";
+      const fbTag = usedFallback ? ` | fb=${provider}:${providerModel}` : ` | ${provider}:${providerModel}`;
       const nmTag = nearMisses.length > 0 ? ` | near-misses=${nearMisses.length}` : "";
       const vTag = constraintViolations.length > 0 ? ` | VIOLATIONS=${constraintViolations.length}` : "";
       console.log(
@@ -569,11 +639,10 @@ async function main() {
   }
 
   const totalRun = results.length;
-  const completedWithoutQuotaWall = results.filter(
-    (r) => !r.error || !/quota|429|rate.?limit/i.test(r.error),
-  ).length;
-  const passedCount = results.filter((r) => r.success).length;
-  const failedIntents = results.filter((r) => !r.success);
+  const quotaExhaustedIntents = results.filter((r) => r.status === "quota_exhausted");
+  const completedWithoutQuotaWall = totalRun - quotaExhaustedIntents.length;
+  const passedCount = results.filter((r) => r.status === "passed").length;
+  const failedIntents = results.filter((r) => r.status === "failed");
   const violationIntents = results.filter((r) => r.constraintViolations.length > 0);
   const nearMissIntents = results.filter((r) => r.nearMisses.length > 0);
   const totalToolCalls = results.reduce((sum, r) => sum + r.toolCallCount, 0);
@@ -581,19 +650,25 @@ async function main() {
   const totalCostUsd = results.reduce((sum, r) => sum + r.estimatedCostUsd, 0);
   const fallbackCount = results.filter((r) => r.usedFallback).length;
 
+  const providerBreakdown: Record<string, number> = {};
   const modelBreakdown: Record<string, number> = {};
   for (const r of results) {
+    providerBreakdown[r.provider] = (providerBreakdown[r.provider] ?? 0) + 1;
     modelBreakdown[r.providerModel] = (modelBreakdown[r.providerModel] ?? 0) + 1;
   }
 
   const summary = {
     primaryModel: DEFAULT_GROQ_MODEL,
+    geminiModel: GEMINI_MODEL_ID,
     geminiConfigured: hasGemini,
+    providerBreakdown,
     modelBreakdown,
     fallbackRuns: fallbackCount,
     ranAt: new Date().toISOString(),
     totalIntents: totalRun,
     completedWithoutQuotaWall,
+    quotaExhaustedCount: quotaExhaustedIntents.length,
+    quotaExhaustedIntents: quotaExhaustedIntents.map((r) => r.id),
     passed: passedCount,
     failed: failedIntents.length,
     taskSuccessRatePct: Number(((passedCount / totalRun) * 100).toFixed(1)),
@@ -618,9 +693,13 @@ async function main() {
   console.log("=".repeat(78));
   console.log(`| Metric | Value |`);
   console.log(`| --- | --- |`);
+  console.log(`| Providers Used | ${Object.entries(providerBreakdown).map(([p, c]) => `${p} (${c})`).join(", ")} |`);
   console.log(`| Models Used | ${Object.entries(modelBreakdown).map(([m, c]) => `${m} (${c})`).join(", ")} |`);
   console.log(`| Intents Run | ${summary.totalIntents} / ${allIntents.length} |`);
   console.log(`| Completed Without Quota Wall | ${summary.completedWithoutQuotaWall} / ${summary.totalIntents} |`);
+  console.log(
+    `| Quota Exhausted (Groq + Gemini) | ${summary.quotaExhaustedCount} (${summary.quotaExhaustedIntents.length > 0 ? "intents: " + summary.quotaExhaustedIntents.join(", ") : "none"}) |`,
+  );
   console.log(`| Task Success Rate | ${summary.taskSuccessRatePct}% (${summary.passed}/${summary.totalIntents}) |`);
   console.log(
     `| Constraint Violations (actual) | ${summary.actualConstraintViolationCount} (${summary.actualConstraintViolationIntents.length > 0 ? "intents: " + summary.actualConstraintViolationIntents.join(", ") : "none"}) |`,

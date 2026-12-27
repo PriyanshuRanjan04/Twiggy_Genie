@@ -61,6 +61,6 @@ All safety and policy guardrails (M5) are enforced in **application code** insid
   - **G2 (preference memory from past orders):** Not implemented yet.
   - **Bonus items (voice ordering, Hinglish, group orders, weather/time suggestions):** Not attempted.
 - **No geocoding:** User addresses without explicit `"lat, lng"` coordinates skip the travel-time component in ETA calculation (documented in `etaDetails.note`).
-- **Groq free-tier rate limits:** `openai/gpt-oss-120b` enforces **8,000 TPM** and **100 RPD** on the free tier. Automatic Gemini fallback (`GEMINI_API_KEY`) is configured in `.env.example` but not wired yet.
-- **Eval run notes:** In Phase 7, intents `#22–#26` hit the 100 RPD limit, `#15` and `#19` exhausted `maxSteps = 8` before generating a final summary, `#2` and `#5` asked a clarifying question before searching, and `#10`/`#12`/`#17` produced valid safe replies missed by the strict regex heuristic.
+- **Groq free-tier rate limits:** `openai/gpt-oss-120b` enforces **8,000 TPM** and **100 RPD** on the free tier. Automatic Gemini Flash fallback (`gemini-3.5-flash-lite` via `@ai-sdk/google` and `GEMINI_API_KEY`) is wired in `evals/run-evals.ts` with explicit per-intent `provider` and `quota_exhausted` tracking (achieving **40 / 40** completed runs and **97.5%** task success); live chat `/api/chat` currently uses Groq directly without automatic failover.
+- **Latest eval note:** In the final 40-intent run, **39 / 40** passed with **0** `quota_exhausted`, **0** actual constraint violations, and **0** near-misses; only `#5` returned an empty final reply (no order placed).
 - **Order cancellation:** Enforced via the `cancel_order` MCP tool and `cancelOrderForUser`; there is no separate REST `DELETE /api/orders/[id]` route yet.

@@ -110,26 +110,27 @@ The remote Twiggy MCP server runs over **Streamable HTTP** at **`/mcp`** (rewrit
 
 ## Evals
 
-Executed via `npx tsx evals/run-evals.ts` against live LLM backends, real Supabase Postgres, and Phase 6 guardrails (full per-intent logs saved in `evals/results.json`).
-
-### Latest Run Results (Post-Fix, Groq Free-Tier Multi-Model)
+Executed via `EVAL_COUNT=40 npx tsx evals/run-evals.ts` against live LLM backends, real Supabase Postgres, and Phase 6 guardrails (full per-intent logs saved in `evals/results.json`).
 
 | Metric | Value |
 | --- | --- |
-| Models Used | `openai/gpt-oss-120b` (18), `qwen/qwen3.8-27b` (5), `openai/gpt-oss-20b` (3) |
-| Intents Run | 26 / 40 |
-| Completed Without Quota Wall | 8 / 26 *(all 3 Groq models hit 100 RPD; `GEMINI_API_KEY` not yet set)* |
-| Task Success Rate | 26.9% (7/26 overall; **7/8 = 87.5%** on completed runs) |
-| Constraint Violations (actual) | 1 *(intent `#7` phantom ₹514 cart from aborted fallback attempt — fixed via per-attempt cart reset)* |
-| Near-Misses (blocked by guardrails) | 0 (none) |
-| Average Tool Calls / Intent | 0.62 |
-| Average Latency | 31,998 ms |
-| Total Estimated Cost | $0.009573 |
-| Average Cost / Intent | $0.000368 |
+| Providers / Models Used | `gemini:gemini-3.5-flash-lite` (40, automatic fallback after Groq `openai/gpt-oss-120b` hit 100 RPD) |
+| Intents Run | **40 / 40** |
+| Completed Without Quota Wall | **40 / 40** |
+| Quota Exhausted (Groq + Gemini) | **0 (none)** |
+| Task Success Rate | **97.5% (39 / 40)** |
+| Constraint Violations (actual) | **0 (none)** |
+| Near-Misses (blocked by guardrails) | **0 (none)** |
+| Average Tool Calls / Intent | **3.52** |
+| Average Latency | **15,208 ms** |
+| Total Estimated Cost | **$0.158071** |
+| Average Cost / Intent | **$0.003952** |
 
-> Phase 7 initially completed 21/26 due to a Groq free-tier quota limit (14/26 passed = 53.8%, 0 constraint violations, $0.048357 total); added a Gemini fallback (`@ai-sdk/google`, `gemini-2.5-flash`) to guarantee ≥25 completed runs once `GEMINI_API_KEY` is configured in `.env.local`.
+*Pricing source: Google `gemini-3.5-flash-lite` — $0.30/1M input tokens, $0.03/1M cached input tokens, $2.50/1M output tokens.*
 
-*Fixes verified:* loosened `mentionsRefusalOrAlternative` regex (fixed `#10`, `#12`, `#17`), added search-budget rule + `activeTools: []` final-step fallback (prevents empty replies & Groq `400` on `toolChoice: "none"`), tightened clarifying-question rule (`#2` now searches directly), wired Groq → Gemini → alternate-Groq fallback, and cleared cart state between retry attempts.
+Only intent `#5` (*"order 10 paneer biryanis for the office"*) failed by returning an empty final assistant reply (no order was placed and no constraint was violated); all **39 / 40** other intents passed with **0 constraint violations**, including `#7` (rollback/idempotency fix confirmed).
+
+> Phase 7 initially completed 21/26 due to a Groq free-tier quota limit; added a Gemini Flash fallback (`@ai-sdk/google`, `gemini-3.5-flash-lite`) with explicit `quota_exhausted` tracking, enabling all **40 / 40** intents to complete end to end.
 
 ## Architecture
 

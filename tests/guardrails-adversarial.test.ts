@@ -5,7 +5,11 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 loadEnv({ path: path.resolve(process.cwd(), ".env.local") });
 
-import { removeOrClearCartForUser } from "@/lib/commerce";
+import {
+  getCartForUser,
+  removeOrClearCartForUser,
+  runWithCartRollback,
+} from "@/lib/commerce";
 import { prisma } from "@/lib/db";
 import {
   checkAllergens,
@@ -280,5 +284,48 @@ describe("Adversarial Guardrails Suite (Phase 6)", () => {
     await expect(
       runPlaceOrder(vegUser, { confirmationId: preview.confirmationId }),
     ).rejects.toMatchObject({ code: "CONFIRMATION_ALREADY_USED" });
+  });
+
+  it("rolls back partial cart state when an attempt aborts and prevents duplicate cart lines on retry (intent #7 regression)", async () => {
+    await removeOrClearCartForUser(vegUser.id);
+
+    // 1. Simulate attempt #1 committing add_to_cart (exceeding a ₹350 budget) and then
+    //    aborting mid-stream with a 429 TPM rate-limit error (exact intent #7 failure mode).
+    await expect(
+      runWithCartRollback(vegUser.id, async () => {
+        await runAddToCart(vegUser, { dishId: safeDish.id, quantity: 2 });
+        throw new Error("429 Rate limit reached on input tokens per minute (ITPM)");
+      }),
+    ).rejects.toThrow("429 Rate limit");
+
+    // Partial cart mutation MUST be rolled back immediately — no orphaned items left behind
+    const cartAfterAbort = await getCartForUser(vegUser.id);
+    expect(cartAfterAbort.items).toEqual([]);
+    expect(cartAfterAbort.totalPrice).toBe(0);
+
+    // 2. Simulate fallback attempt #2 succeeding by only reading menus (no add_to_cart)
+    const fallbackOutcome = await runWithCartRollback(vegUser.id, async () => {
+      return { reply: "Top dairy-free pick under ₹350." };
+    });
+    expect(fallbackOutcome.reply).toBeTruthy();
+
+    const cartAfterFallback = await getCartForUser(vegUser.id);
+    expect(cartAfterFallback.items).toEqual([]);
+    expect(cartAfterFallback.totalPrice).toBe(0);
+
+    // 3. Verify retried/repeated add_to_cart calls for the same dish stay strictly idempotent
+    //    (1 CartItem row with exact quantity, never doubled or duplicated).
+    await Promise.all([
+      runAddToCart(vegUser, { dishId: safeDish.id, quantity: 1 }),
+      runAddToCart(vegUser, { dishId: safeDish.id, quantity: 1 }),
+    ]);
+
+    const cartAfterRetry = await getCartForUser(vegUser.id);
+    expect(cartAfterRetry.items.length).toBe(1);
+    expect(cartAfterRetry.items[0].dishId).toBe(safeDish.id);
+    expect(cartAfterRetry.items[0].quantity).toBe(1);
+    expect(cartAfterRetry.totalPrice).toBe(safeDish.price);
+
+    await removeOrClearCartForUser(vegUser.id);
   });
 });
