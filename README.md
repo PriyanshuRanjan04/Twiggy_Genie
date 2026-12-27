@@ -59,6 +59,43 @@ Twiggy Genie is an MCP-based food ordering platform built as a single Next.js (T
    ```
    This idempotently upserts 120 restaurants (`R001`–`R120`) and 3,000 dishes (`D0001`–`D3000`).
 
+## Feature Status
+
+| Requirement | Status | Notes |
+| --- | --- | --- |
+| **M1** Auth & profile | Done | Supabase Auth signup/login, profile edit (`PATCH /api/users/me`), per-user query isolation (`VEG`, `JAIN`, `NONVEG`, plus `EGGETARIAN`) |
+| **M2** Commerce API | Done | Search filters (`cuisine`, `veg`, `maxPrice`, `minRating`, `eta`), menus, cart, closed-restaurant rejection, 5-stage timestamp simulator *(travel ETA uses Haversine when address contains `lat, lng`; skipped with note otherwise)* |
+| **M3** Remote MCP server (`/mcp`) | Done *(local verified)* | 8 Zod-typed input/output tools, bearer auth, strict one-time `confirmationId`; verified in MCP Inspector against `localhost:3000/mcp` — **remote verification pending deploy** |
+| **M4** Genie agent | Done | Natural-language ordering, upsert/`quantity: 0` multi-turn edits & spice substitutions, one clarifying question, two-step confirmation + Rule 9 expired-confirmation recovery, live Groq → Gemini failover in `/api/chat` |
+| **M5** Guardrails in code | Done | Allergen canonicalization, `JAIN` separate from `VEG`, `> ₹2,000` explicit confirm, prompt-injection sanitization, enforced across both MCP tools and REST `/api/cart` + `/api/orders` |
+| **M6** Evals | Done | `evals/run-evals.ts` ran **40 / 40** intents (**97.5%**, **0 violations**); note latest run predates Rule 9 and used Gemini Flash fallback after Groq hit 100 RPD |
+| **G1** Streaming + tool-call trace | Done | `useChat` streaming with collapsible monospace tool-call pills |
+| **G3** Live order tracking (SSE) | Done | `/api/orders/[id]/stream` pushed into inline Order Confirmation Card and Live Cart panel |
+| **G2** Preference memory | Not attempted | Optional; out of scope |
+| **Bonus** (voice, Hinglish, group orders, weather) | Not attempted | Optional; out of scope |
+
+## Test Credentials
+
+Two ways to sign in for manual testing or automated grading:
+
+### 1. Demo Account (Real Supabase Auth)
+
+Created through the real `POST /api/auth/signup` flow (backed by Supabase Auth + PostgreSQL):
+
+| Field | Value |
+| --- | --- |
+| Email | `demo@twiggygenie.app` |
+| Password | `TwiggyDemo123!` |
+| City | `Bengaluru` |
+| Diet | `VEG` |
+| Allergens | `["peanut"]` |
+| Default Budget | `₹1,000` |
+| Address | `12 MG Road, Indiranagar, Bengaluru` |
+
+### 2. Programmatic Eval Token (`POST /api/eval/token`)
+
+For automated tests, MCP Inspector, or custom user profiles without creating a password account, use `POST /api/eval/token` (or open **Advanced: Quick test session (no account)** on the login screen). See [Getting a Test Token](#getting-a-test-token) below.
+
 ## Getting a Test Token
 
 For automated testing or MCP clients, mint an eval user and signed Bearer JWT via `POST /api/eval/token`. Eval users are stored as ordinary rows in the same `User` table (`isEvalUser: true`, `supabaseAuthId: null`) and pass through the exact same authentication check (`getUserFromRequest`) as real Supabase Auth users.
@@ -131,6 +168,14 @@ Executed via `EVAL_COUNT=40 npx tsx evals/run-evals.ts` against live LLM backend
 Only intent `#5` (*"order 10 paneer biryanis for the office"*) failed by returning an empty final assistant reply (no order was placed and no constraint was violated); all **39 / 40** other intents passed with **0 constraint violations**, including `#7` (rollback/idempotency fix confirmed).
 
 > Phase 7 initially completed 21/26 due to a Groq free-tier quota limit; added a Gemini Flash fallback (`@ai-sdk/google`, `gemini-3.5-flash-lite`) with explicit `quota_exhausted` tracking, enabling all **40 / 40** intents to complete end to end.
+
+## AI Usage Log
+
+This project was built with substantial AI assistance under direct developer direction and review:
+
+- **Planning & Prompting:** Claude was used to break the brief into 8 phased implementation prompts, audit requirements against the rubric, and draft review checklists.
+- **Coding Agent:** Antigravity was used as the primary coding agent to scaffold the Next.js app, implement the Prisma schema, Commerce API, remote MCP server, Genie agent, guardrails, eval runner, tests, UI polish, and documentation.
+- **Developer Role:** The developer directed each phase, supplied the Supabase/Groq/Gemini accounts and dataset files, ran manual MCP Inspector and browser verifications, reviewed diffs, and decided when to commit and push.
 
 ## Architecture
 

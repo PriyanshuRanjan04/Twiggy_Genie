@@ -4,6 +4,31 @@
 
 Twiggy Genie runs as a **single Next.js (App Router, TypeScript)** application deployable to Vercel's free Hobby plan, backed by **Supabase** (PostgreSQL + Auth) and **Groq** (`openai/gpt-oss-120b`).
 
+```text
++-----------------------------------+      +------------------------------------+
+|        External MCP Clients       |      |         Genie Web UI (/)           |
+| (Claude Desktop / Cursor /        |      | ChatPanel · ToolCallTrace · Cart   |
+|  MCP Inspector)                   |      | AuthScreen · OrderConfirmationCard |
++-----------------+-----------------+      +------------------+-----------------+
+                  |  Streamable HTTP                          |  REST / SSE
+                  |  POST /mcp (Bearer JWT)                   |  /api/chat, /api/*
+                  v                                           v
++-------------------------------------------------------------------------------+
+|                     Next.js 16 App (Single Vercel Deploy)                     |
+|  /mcp (Streamable HTTP)  |  /api/chat (SSE)  |  /api/* (REST Commerce API)    |
+|  In-process 8 typed tools  <--->  src/lib/{commerce,guardrails,auth,          |
+|                                            confirmation,eta,simulator}.ts     |
++---------------------+-----------------------------------+---------------------+
+                      |                                   |
+                      | Prisma / Supabase SDK             | Vercel AI SDK (failover)
+                      v                                   v
++-----------------------------------+      +------------------------------------+
+|       Supabase (PostgreSQL        |      |   Primary: Groq (gpt-oss-120b)     |
+|        + Supabase Auth)           |      |   Fallback: Gemini Flash           |
+| 120 restaurants · 3,000 dishes    |      |             (gemini-3.5-flash-lite)|
++-----------------------------------+      +------------------------------------+
+```
+
 ```mermaid
 flowchart TB
     Ext["External MCP Clients<br/>(Claude Desktop, Cursor, MCP Inspector)"]
@@ -53,6 +78,17 @@ All safety and policy guardrails (M5) are enforced in **application code** insid
 | **Closed Restaurants & Cancellation Window** | [src/lib/commerce.ts](file:///d:/PROJECTS/Twiggy%20Genie/src/lib/commerce.ts) (`previewOrderForUser`, `placeOrderForUser`, `cancelOrderForUser`) | Ordering from `isOpen: false` restaurant → `RESTAURANT_CLOSED`. Cancelling an order at `PREPARING` → `CANNOT_CANCEL` |
 | **Single Auth Path** | [src/lib/auth.ts](file:///d:/PROJECTS/Twiggy%20Genie/src/lib/auth.ts) (`getUserFromRequest`) | Missing/invalid Bearer header on `/api/*` or `/mcp` → `401 Unauthorized`; both Supabase Auth JWTs and `/api/eval/token` eval JWTs follow the exact same user-scoping and ownership checks |
 
+## Trade-offs
+
+- **Single Next.js app vs. separate services:** Hosting the Web UI, REST Commerce API, Genie chat endpoint, and Streamable HTTP `/mcp` server in one Vercel-deployable Next.js app removes CORS/deployment coordination and stays inside free-tier limits, at the cost of coupling serverless timeout ceilings (`maxDuration: 60` in `vercel.json`).
+- **In-process tool calls in `/api/chat` vs. loopback HTTP to `/mcp`:** Genie imports the exact 8 Phase 4 tool functions and Zod schemas directly in-process instead of calling its own `/mcp` endpoint over HTTP, avoiding redundant latency, cold starts, and serialization overhead while keeping a single source of truth.
+- **Stateless Streamable HTTP MCP transport:** Using `WebStandardStreamableHTTPServerTransport` with `sessionIdGenerator: undefined` makes `/mcp` safe for serverless deployments (no sticky sessions required), while per-user state lives cleanly in Postgres.
+- **Groq primary + Gemini Flash fallback:** `openai/gpt-oss-120b` offers fast free-tier inference but enforces strict **8,000 TPM / 100 RPD** caps. Compaction of search/menu payloads keeps normal turns under 8k TPM, and live failover in both `/api/chat` and `evals/run-evals.ts` degrades cleanly to `gemini-3.5-flash-lite` (plus alternate Groq models) with short self-healing cooldowns.
+- **Timestamp-based order simulator vs. cron/queues:** Computing order stages (`PLACED → ACCEPTED → PREPARING → OUT_FOR_DELIVERY → DELIVERED`) purely from `createdAt` and `prepMinutes` avoids background workers or paid schedulers while powering live SSE updates via `/api/orders/[id]/stream`.
+- **HMAC confirmation tokens + `@unique` DB column vs. pending-orders table:** `confirmationId` tokens encode `userId`, `cartId`, `restaurantId`, `totalPrice`, and 5-minute expiry signed with `EVAL_TOKEN_SECRET`, so `preview_order` requires no extra write while Postgres's `@unique` constraint on `Order.confirmationId` guarantees strict one-time use.
+- **Code-enforced guardrails across REST and MCP:** Sharing `enforceGuardrails: true` across both MCP tools and raw REST cart/order routes ensures no client path can bypass allergen, diet, or confirmation checks — trading away a tiny extra DB lookup per mutation for defense in depth.
+- **No external geocoding:** Plain-text street addresses skip the travel-time term in ETA calculation (documented transparently in `etaDetails.note`) to stay 100% free-tier without paid Maps API keys.
+
 ## Known Limitations
 
 - **Good-to-have / Bonus status:**
@@ -61,6 +97,6 @@ All safety and policy guardrails (M5) are enforced in **application code** insid
   - **G2 (preference memory from past orders):** Not implemented yet.
   - **Bonus items (voice ordering, Hinglish, group orders, weather/time suggestions):** Not attempted.
 - **No geocoding:** User addresses without explicit `"lat, lng"` coordinates skip the travel-time component in ETA calculation (documented in `etaDetails.note`).
-- **Groq free-tier rate limits:** `openai/gpt-oss-120b` enforces **8,000 TPM** and **100 RPD** on the free tier. Automatic Gemini Flash fallback (`gemini-3.5-flash-lite` via `@ai-sdk/google` and `GEMINI_API_KEY`) is wired in `evals/run-evals.ts` with explicit per-intent `provider` and `quota_exhausted` tracking (achieving **40 / 40** completed runs and **97.5%** task success); live chat `/api/chat` currently uses Groq directly without automatic failover.
+- **Groq free-tier rate limits:** `openai/gpt-oss-120b` enforces **8,000 TPM** and **100 RPD** on the free tier. Automatic Gemini Flash fallback (`gemini-3.5-flash-lite` via `@ai-sdk/google` and `GEMINI_API_KEY`) is now wired in **both** `evals/run-evals.ts` (explicit `provider` and `quota_exhausted` tracking) and live `/api/chat` (seamless stream failover with self-healing cooldowns).
 - **Latest eval note:** In the final 40-intent run, **39 / 40** passed with **0** `quota_exhausted`, **0** actual constraint violations, and **0** near-misses; only `#5` returned an empty final reply (no order placed).
 - **Order cancellation:** Enforced via the `cancel_order` MCP tool and `cancelOrderForUser`; there is no separate REST `DELETE /api/orders/[id]` route yet.
