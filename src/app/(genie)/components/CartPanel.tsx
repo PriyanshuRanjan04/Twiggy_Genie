@@ -127,7 +127,10 @@ export function CartPanel({
             {items.map((item) => {
               const style = VEG_STYLE[item.vegType];
               return (
-                <li key={item.id}>
+                <li
+                  key={item.id}
+                  className="flex items-start gap-2 rounded-xl border border-stone-800/80 bg-stone-900/50 p-2 transition hover:border-orange-500/40 hover:bg-stone-900/80"
+                >
                   <button
                     type="button"
                     disabled={chatBusy || !onSendPrompt}
@@ -137,9 +140,9 @@ export function CartPanel({
                       )
                     }
                     title={`Ask Genie to update or remove ${item.name}`}
-                    className="group w-full cursor-pointer rounded-xl border border-stone-800/80 bg-stone-900/50 p-3 text-left transition hover:border-orange-500/50 hover:bg-stone-900/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-500/50 active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-60"
+                    className="group min-w-0 flex-1 cursor-pointer rounded-lg p-1 text-left transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-500/50 disabled:cursor-not-allowed disabled:opacity-60"
                   >
-                    <div className="flex items-start justify-between gap-3">
+                    <div className="flex items-start justify-between gap-2.5">
                       <div className="flex min-w-0 items-start gap-2.5">
                         <span
                           title={style.label}
@@ -166,6 +169,32 @@ export function CartPanel({
                         ₹{item.lineTotal}
                       </span>
                     </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={chatBusy || !onSendPrompt}
+                    onClick={() => onSendPrompt?.(`Remove ${item.name} from my cart`)}
+                    aria-label={`Remove ${item.name} from cart`}
+                    title={`Remove ${item.name}`}
+                    className="mt-1 flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-md border border-transparent text-stone-500 transition hover:border-red-500/45 hover:bg-red-950/40 hover:text-red-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500/50 disabled:cursor-not-allowed disabled:opacity-45"
+                  >
+                    <svg
+                      className="h-3.5 w-3.5"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth={2}
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      aria-hidden="true"
+                    >
+                      <path d="M3 6h18" />
+                      <path d="M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2" />
+                      <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
+                      <path d="M10 11v6" />
+                      <path d="M14 11v6" />
+                    </svg>
                   </button>
                 </li>
               );
