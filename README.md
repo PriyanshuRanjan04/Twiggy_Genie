@@ -44,6 +44,38 @@
 
 ## Getting a Test Token
 
+For automated testing or MCP clients, mint an eval user and signed Bearer JWT via `POST /api/eval/token`. Eval users are stored as ordinary rows in the same `User` table (`isEvalUser: true`, `supabaseAuthId: null`) and pass through the exact same authentication check (`getUserFromRequest`) as real Supabase Auth users.
+
+### Request
+
+```bash
+curl -X POST http://localhost:3000/api/eval/token \
+  -H "Content-Type: application/json" \
+  -d '{
+    "diet": "VEG",
+    "allergens": ["peanuts"],
+    "city": "Bengaluru",
+    "budget": 500
+  }'
+```
+
+Accepted `diet` values: `VEG`, `JAIN`, `EGGETARIAN`, `NONVEG` (case-insensitive).
+
+### Response (`201 Created`)
+
+```json
+{
+  "token": "<signed HS256 JWT>"
+}
+```
+
+Use the returned token in the `Authorization` header for authenticated Commerce API routes (and `/mcp` in Phase 4+):
+
+```bash
+curl http://localhost:3000/api/cart \
+  -H "Authorization: Bearer <signed HS256 JWT>"
+```
+
 ## MCP Tools
 
 ## Evals
