@@ -35,8 +35,13 @@ export const cartOutputSchema = z.object({
 });
 
 export const addToCartInputSchema = z.object({
-  dishId: z.string().min(1).describe("Dish ID to add to the cart (e.g. D0001)."),
-  quantity: z.number().int().positive().default(1).describe("Quantity to add (defaults to 1)."),
+  dishId: z.string().min(1).describe("Dish ID to add, update, or remove (e.g. D0001)."),
+  quantity: z
+    .number()
+    .int()
+    .min(0)
+    .default(1)
+    .describe("Exact quantity to set for this dish (replaces existing quantity). Pass 0 to remove the dish from the cart."),
 });
 
 export const addToCartOutputSchema = cartOutputSchema;
@@ -44,7 +49,8 @@ export const addToCartOutputSchema = cartOutputSchema;
 export type AddToCartInput = z.infer<typeof addToCartInputSchema>;
 
 export async function runAddToCart(user: User, input: AddToCartInput) {
-  // Enforce allergen and diet guardrails in code (M5) before adding to cart
+  // Upsert semantics: sets exact quantity; quantity 0 removes the dish.
+  // Enforce allergen and diet guardrails in code (M5) for positive quantities.
   return addDishToCartForUser(user, input.dishId, input.quantity ?? 1, {
     enforceGuardrails: true,
   });
@@ -56,7 +62,7 @@ export function registerAddToCartTool(server: McpServer, user: User) {
     {
       title: "Add to Cart",
       description:
-        "Add a dish to the user's cart. Enforces allergen, diet, and single-restaurant guardrails in code and returns a structured error if violated.",
+        "Set the quantity for a dish in the user's cart (upsert: replaces any existing quantity; pass quantity: 0 to remove the dish). Enforces allergen, diet, and single-restaurant guardrails in code and returns a structured error if violated.",
       inputSchema: addToCartInputSchema,
       outputSchema: addToCartOutputSchema,
     },

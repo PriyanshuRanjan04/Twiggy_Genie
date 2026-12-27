@@ -315,8 +315,13 @@ export async function addDishToCartForUser(
   quantity: number = 1,
   options: { enforceGuardrails?: boolean } = {},
 ) {
-  if (!Number.isInteger(quantity) || quantity <= 0) {
-    throw new CommerceError("INVALID_QUANTITY", 400, "quantity must be a positive integer.");
+  if (!Number.isInteger(quantity) || quantity < 0) {
+    throw new CommerceError("INVALID_QUANTITY", 400, "quantity must be a non-negative integer.");
+  }
+
+  // quantity === 0 removes the dish line from the user's cart
+  if (quantity === 0) {
+    return removeOrClearCartForUser(user.id, dishId);
   }
 
   const dish = await prisma.dish.findUnique({
@@ -378,9 +383,10 @@ export async function addDishToCartForUser(
 
   const existingItem = cart.items.find((item) => item.dishId === dishId);
   if (existingItem) {
+    // Upsert semantics: set the line quantity explicitly (never increment)
     await prisma.cartItem.update({
       where: { id: existingItem.id },
-      data: { quantity: existingItem.quantity + quantity },
+      data: { quantity },
     });
   } else {
     await prisma.cartItem.create({

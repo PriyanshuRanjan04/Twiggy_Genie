@@ -179,9 +179,21 @@ describe("Twiggy Genie MCP Server & Tools (Phase 4)", () => {
     const cart = await runAddToCart(user, { dishId: safeVegDish.id, quantity: 1 });
     expect(cart.items.length).toBe(1);
     expect(cart.items[0].dishId).toBe(safeVegDish.id);
+    expect(cart.items[0].quantity).toBe(1);
 
     const viewed = await runViewCart(user);
     expect(viewed.totalPrice).toBe(safeVegDish.price);
+
+    // Upsert semantics: setting quantity to 3 replaces 1 (does NOT increment to 4)
+    const replaced = await runAddToCart(user, { dishId: safeVegDish.id, quantity: 3 });
+    expect(replaced.items.length).toBe(1);
+    expect(replaced.items[0].quantity).toBe(3);
+    expect(replaced.totalPrice).toBe(safeVegDish.price * 3);
+
+    // quantity: 0 removes the dish from the cart completely
+    const removed = await runAddToCart(user, { dishId: safeVegDish.id, quantity: 0 });
+    expect(removed.items).toEqual([]);
+    expect(removed.totalPrice).toBe(0);
   });
 
   it("enforces confirmationId strictly in place_order (missing, expired, valid, reused) and flags > ₹2,000 in preview_order", async () => {

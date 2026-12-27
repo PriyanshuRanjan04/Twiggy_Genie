@@ -2,6 +2,12 @@
 
 ## Overview
 
+Twiggy Genie is an MCP-based food ordering platform built as a single Next.js (TypeScript) app backed by Supabase Postgres and Prisma. It exposes three surfaces that all share the same business logic (`src/lib/commerce.ts`) and code-enforced guardrails (`src/lib/guardrails.ts`):
+
+1. **Commerce API (`/api/*`)** — REST endpoints for auth, eval tokens, restaurant search, menus, carts, orders, and timestamp-based order status simulation.
+2. **Remote MCP Server (`/mcp`)** — Per-user bearer-authenticated Streamable HTTP MCP server exposing 8 typed tools for external AI assistants (Claude Desktop, Cursor, MCP Inspector).
+3. **Genie Web Agent (`/`)** — Streaming chat interface built with the Vercel AI SDK and Groq (`openai/gpt-oss-120b`, configurable via `GROQ_MODEL`) that calls the exact same 8 tool implementations in-process (reusing their Zod schemas directly, no HTTP roundtrip to `/mcp`), shows inline tool-call traces, and keeps a live cart side panel in sync.
+
 ## Tech Stack
 
 ## Setup
@@ -84,7 +90,7 @@ The remote Twiggy MCP server runs over **Streamable HTTP** at **`/mcp`** (rewrit
 | --- | --- | --- |
 | `search_restaurants` | `{ cuisine?, veg?: "veg" \| "egg" \| "nonveg", maxPrice?, minRating?, city?, includeClosed?, excludeAllergens? }` | `{ restaurants: [{ id, name, city, cuisine, description, lat, lng, rating, openHours, isOpen, priceBand, eta, etaDetails, dishCount, matchingDishCount }], meta }` |
 | `get_menu` | `{ restaurantId, vegType?: "veg" \| "egg" \| "nonveg", maxSpiceLevel?, maxPrice?, excludeAllergens? }` | `{ restaurant, dishes: [{ id, restaurantId, name, vegType, jainFriendly, spiceLevel, allergens, price, prepMinutes, rating }], meta }` |
-| `add_to_cart` | `{ dishId, quantity?: number }` *(enforces allergen, diet & single-restaurant checks in code)* | `{ cartId, restaurantId, restaurant, items, itemCount, totalPrice, updatedAt }` |
+| `add_to_cart` | `{ dishId, quantity?: number }` *(upsert: sets exact quantity; `quantity: 0` removes item; enforces allergen, diet & single-restaurant checks in code)* | `{ cartId, restaurantId, restaurant, items, itemCount, totalPrice, updatedAt }` |
 | `view_cart` | `{}` | `{ cartId, restaurantId, restaurant, items, itemCount, totalPrice, updatedAt }` |
 | `preview_order` | `{}` *(validates open restaurant & available dishes; flags `requiresConfirmation: true` above ₹2,000; mints 5-min `confirmationId`)* | `{ confirmationId, items, total, expiresAt, requiresConfirmation, restaurantId, restaurantName, exceedsDefaultBudget, budgetNote? }` |
 | `place_order` | `{ confirmationId }` *(required, unexpired, one-time-use token from `preview_order`)* | `{ orderId, status, totalPrice, restaurantId, restaurantName, itemCount, createdAt }` |
