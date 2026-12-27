@@ -15,6 +15,7 @@ import { GET as getOrder } from "@/app/api/orders/[id]/route";
 import { GET as trackOrder } from "@/app/api/orders/[id]/track/route";
 import { GET as searchRestaurants } from "@/app/api/restaurants/route";
 import { GET as getMenu } from "@/app/api/restaurants/[id]/menu/route";
+import { PATCH as patchMyProfile } from "@/app/api/users/me/route";
 import { getUserFromRequest } from "@/lib/auth";
 import { prisma } from "@/lib/db";
 import { computeOrderProgress } from "@/lib/simulator";
@@ -387,5 +388,65 @@ describe("Twiggy Genie Commerce API (Phase 3)", () => {
     );
     expect(cancelled.status).toBe(OrderStatus.CANCELLED);
     expect(cancelled.isTerminal).toBe(true);
+  });
+
+  it("ignores spoofed userId/id in PATCH /api/users/me and only updates the authenticated user", async () => {
+    // Create a separate victim user whose profile must remain untouched
+    const victim = await prisma.user.create({
+      data: {
+        email: `victim-${randomUUID()}@eval.twiggy.local`,
+        supabaseAuthId: null,
+        address: "Victim Original Address",
+        city: "Mumbai",
+        diet: "JAIN",
+        allergens: ["peanut"],
+        defaultBudget: 300,
+        isEvalUser: true,
+      },
+    });
+    createdUserIds.push(victim.id);
+
+    // Tamper with userId/id/email/isEvalUser using evalToken (authenticated as evalUserId)
+    const patchRes = await patchMyProfile(
+      jsonRequest("http://localhost/api/users/me", {
+        method: "PATCH",
+        token: evalToken,
+        body: {
+          userId: victim.id,
+          id: victim.id,
+          email: "hacked@example.com",
+          isEvalUser: false,
+          defaultBudget: 1234,
+          city: "Pune",
+          allergens: ["Gluten"],
+        },
+      }),
+    );
+    expect(patchRes.status).toBe(200);
+    const patchBody = await patchRes.json();
+    expect(patchBody.user.id).toBe(evalUserId);
+    expect(patchBody.user.defaultBudget).toBe(1234);
+    expect(patchBody.user.city).toBe("Pune");
+    expect(patchBody.user.allergens).toEqual(["gluten"]);
+    expect(patchBody.user.email).not.toBe("hacked@example.com");
+    expect(patchBody.user.isEvalUser).toBe(true);
+
+    // Confirm victim's profile row was completely untouched
+    const victimAfter = await prisma.user.findUnique({ where: { id: victim.id } });
+    expect(victimAfter).not.toBeNull();
+    expect(victimAfter!.address).toBe("Victim Original Address");
+    expect(victimAfter!.city).toBe("Mumbai");
+    expect(victimAfter!.diet).toBe("JAIN");
+    expect(victimAfter!.allergens).toEqual(["peanut"]);
+    expect(victimAfter!.defaultBudget).toBe(300);
+
+    // Unauthenticated PATCH must be rejected with 401
+    const unauthRes = await patchMyProfile(
+      jsonRequest("http://localhost/api/users/me", {
+        method: "PATCH",
+        body: { defaultBudget: 999 },
+      }),
+    );
+    expect(unauthRes.status).toBe(401);
   });
 });

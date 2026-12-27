@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   AuthScreen,
   type AuthenticatedUser,
@@ -14,6 +14,7 @@ import {
   ChatPanel,
   type QueuedChatPrompt,
 } from "@/app/(genie)/components/ChatPanel";
+import { EditProfileModal } from "@/app/(genie)/components/EditProfileModal";
 
 const STORAGE_TOKEN_KEY = "twiggy_genie_token";
 const STORAGE_PROFILE_KEY = "twiggy_genie_profile";
@@ -23,7 +24,10 @@ export default function GeniePage() {
   const [user, setUser] = useState<AuthenticatedUser | null>(null);
   const [restoringSession, setRestoringSession] = useState(true);
   const [authNotice, setAuthNotice] = useState<string | null>(null);
-  const [showProfileModal, setShowProfileModal] = useState(false);
+  const [showProfileMenu, setShowProfileMenu] = useState(false);
+  const [showEditProfileModal, setShowEditProfileModal] = useState(false);
+  const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const profileMenuRef = useRef<HTMLDivElement | null>(null);
 
   const [cart, setCart] = useState<CartState | null>(null);
   const [cartLoading, setCartLoading] = useState(false);
@@ -51,7 +55,9 @@ export default function GeniePage() {
       setLiveOrder(null);
       setQueuedPrompt(null);
       setIsChatStreaming(false);
-      setShowProfileModal(false);
+      setShowProfileMenu(false);
+      setShowEditProfileModal(false);
+      setToastMessage(null);
       setAuthNotice(notice ?? null);
     },
     [clearSessionStorage],
@@ -85,7 +91,8 @@ export default function GeniePage() {
       setLastOrderId(null);
       setLiveOrder(null);
       setCart(null);
-      setShowProfileModal(false);
+      setShowProfileMenu(false);
+      setShowEditProfileModal(false);
       try {
         localStorage.setItem(STORAGE_TOKEN_KEY, nextToken);
         localStorage.setItem(STORAGE_PROFILE_KEY, JSON.stringify(nextUser));
@@ -238,6 +245,43 @@ export default function GeniePage() {
     setQueuedPrompt(null);
   }, []);
 
+  const handleProfileSaved = useCallback((updatedUser: AuthenticatedUser) => {
+    setUser(updatedUser);
+    setShowEditProfileModal(false);
+    setToastMessage("Profile updated! Guardrails now use your new settings.");
+    try {
+      localStorage.setItem(STORAGE_PROFILE_KEY, JSON.stringify(updatedUser));
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+
+  // Auto-dismiss success toast after 3.5s
+  useEffect(() => {
+    if (!toastMessage) return;
+    const timer = setTimeout(() => setToastMessage(null), 3500);
+    return () => clearTimeout(timer);
+  }, [toastMessage]);
+
+  // Close profile dropdown on outside click or Escape
+  useEffect(() => {
+    if (!showProfileMenu) return;
+    function handleOutsideClick(e: MouseEvent) {
+      if (profileMenuRef.current && !profileMenuRef.current.contains(e.target as Node)) {
+        setShowProfileMenu(false);
+      }
+    }
+    function handleEscape(e: KeyboardEvent) {
+      if (e.key === "Escape") setShowProfileMenu(false);
+    }
+    document.addEventListener("mousedown", handleOutsideClick);
+    document.addEventListener("keydown", handleEscape);
+    return () => {
+      document.removeEventListener("mousedown", handleOutsideClick);
+      document.removeEventListener("keydown", handleEscape);
+    };
+  }, [showProfileMenu]);
+
   const handleClearCart = useCallback(async () => {
     if (!token) return;
     setCartLoading(true);
@@ -263,7 +307,7 @@ export default function GeniePage() {
         className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_at_top_left,rgba(234,88,12,0.09),transparent_45%),radial-gradient(ellipse_at_bottom_right,rgba(217,119,6,0.06),transparent_45%)]"
       />
 
-      <header className="relative z-10 flex flex-wrap items-center justify-between gap-3 border-b border-stone-800/80 bg-stone-950/75 px-5 py-3 backdrop-blur-md">
+      <header className="relative z-30 flex flex-wrap items-center justify-between gap-3 border-b border-stone-800/80 bg-stone-950/75 px-5 py-3 backdrop-blur-md">
         <div className="flex items-center gap-3">
           <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-orange-500 to-amber-600 text-sm font-bold text-white shadow-md shadow-orange-950/50">
             T
@@ -273,120 +317,84 @@ export default function GeniePage() {
 
         {isAuthenticated && user && (
           <div className="flex flex-wrap items-center gap-2">
-            <div className="hidden items-center gap-1.5 rounded-full border border-stone-800 bg-stone-900/80 px-3 py-1 text-[11px] text-stone-300 md:flex">
-              <span className="font-medium text-stone-100">{user.city}</span>
-              <span className="text-stone-600">·</span>
-              <span className="font-medium text-orange-300">{user.diet}</span>
-              <span className="text-stone-600">·</span>
-              <span className="text-stone-400">
-                avoid: {user.allergens.length > 0 ? user.allergens.join(", ") : "none"}
-              </span>
-              <span className="text-stone-600">·</span>
-              <span className="tabular-nums text-stone-200">₹{user.defaultBudget}</span>
+            <div ref={profileMenuRef} className="relative">
+              <button
+                type="button"
+                aria-haspopup="menu"
+                aria-expanded={showProfileMenu}
+                onClick={() => setShowProfileMenu((prev) => !prev)}
+                className="flex cursor-pointer items-center gap-2 rounded-lg border border-stone-700/80 bg-stone-900 px-3 py-1.5 text-xs font-medium text-stone-200 transition hover:border-orange-500/50 hover:bg-stone-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-500/50"
+              >
+                <span className="flex h-4 w-4 items-center justify-center rounded-full bg-orange-500/20 text-[10px] font-semibold text-orange-300">
+                  {(user.isEvalUser ? "T" : user.email[0] ?? "U").toUpperCase()}
+                </span>
+                <span>{user.isEvalUser ? "Test Session" : user.email.split("@")[0]}</span>
+                <span className="text-[10px] text-stone-400">
+                  {showProfileMenu ? "▴" : "▾"}
+                </span>
+              </button>
+
+              {showProfileMenu && (
+                <div
+                  role="menu"
+                  className="genie-enter absolute right-0 top-full z-40 mt-2 w-56 overflow-hidden rounded-xl border border-stone-800 bg-stone-950 p-1.5 shadow-2xl shadow-black/70"
+                >
+                  <div className="border-b border-stone-800/80 px-2.5 py-2">
+                    <p className="truncate text-xs font-medium text-stone-100">
+                      {user.isEvalUser ? "Quick test session" : user.email}
+                    </p>
+                    <p className="mt-0.5 truncate text-[10px] text-stone-400">
+                      {user.city} · {user.diet} · ₹{user.defaultBudget}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setShowProfileMenu(false);
+                      setShowEditProfileModal(true);
+                    }}
+                    className="mt-1 flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-stone-200 transition hover:bg-stone-800 hover:text-white"
+                  >
+                    <span>✎</span>
+                    <span>Edit Profile</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => handleSignOut()}
+                    className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-red-300 transition hover:bg-red-950/40 hover:text-red-200"
+                  >
+                    <span>↪</span>
+                    <span>Sign Out</span>
+                  </button>
+                </div>
+              )}
             </div>
-
-            <button
-              type="button"
-              onClick={() => setShowProfileModal(true)}
-              className="rounded-lg border border-stone-700/80 bg-stone-900 px-3 py-1.5 text-xs font-medium text-stone-200 transition hover:border-stone-600 hover:bg-stone-800"
-            >
-              {user.isEvalUser ? "Test Session" : user.email.split("@")[0]}
-            </button>
-
-            <button
-              type="button"
-              onClick={() => handleSignOut()}
-              className="rounded-lg border border-stone-700/80 bg-stone-900 px-3 py-1.5 text-xs font-medium text-stone-300 transition hover:border-red-500/50 hover:bg-red-950/30 hover:text-red-200"
-            >
-              Sign Out
-            </button>
           </div>
         )}
       </header>
 
-      {/* Account & Profile modal (when already logged in) */}
-      {isAuthenticated && user && showProfileModal && (
+      {/* Brief success toast after saving profile */}
+      {toastMessage && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"
-          onClick={() => setShowProfileModal(false)}
+          role="status"
+          className="genie-enter fixed bottom-5 right-5 z-50 flex items-center gap-2 rounded-xl border border-emerald-500/45 bg-emerald-950/90 px-4 py-2.5 text-xs font-medium text-emerald-100 shadow-2xl shadow-black/50 backdrop-blur-sm"
         >
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="account-modal-title"
-            className="genie-enter w-full max-w-md space-y-4 rounded-2xl border border-stone-800 bg-stone-950 p-5 shadow-2xl shadow-black/60"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-start justify-between gap-3">
-              <div>
-                <h2
-                  id="account-modal-title"
-                  className="text-sm font-semibold tracking-tight text-white"
-                >
-                  Session &amp; Profile
-                </h2>
-                <p className="mt-0.5 text-xs text-stone-400">
-                  {user.isEvalUser ? "Quick test session (no account)" : user.email}
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowProfileModal(false)}
-                aria-label="Close profile dialog"
-                className="rounded-lg px-2 py-1 text-sm text-stone-400 transition hover:bg-stone-800 hover:text-white"
-              >
-                ✕
-              </button>
-            </div>
-
-            <div className="space-y-2 rounded-xl border border-stone-800 bg-stone-900/50 p-3.5 text-xs">
-              <div className="flex items-center justify-between gap-3">
-                <span className="text-stone-400">Account type</span>
-                <span
-                  className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
-                    user.isEvalUser
-                      ? "bg-amber-500/15 text-amber-300"
-                      : "bg-emerald-500/15 text-emerald-300"
-                  }`}
-                >
-                  {user.isEvalUser ? "Quick Test" : "Registered"}
-                </span>
-              </div>
-              <div className="flex items-center justify-between gap-3">
-                <span className="text-stone-400">City</span>
-                <span className="font-medium text-stone-100">{user.city}</span>
-              </div>
-              <div className="flex items-center justify-between gap-3">
-                <span className="text-stone-400">Diet</span>
-                <span className="font-medium text-orange-300">{user.diet}</span>
-              </div>
-              <div className="flex items-center justify-between gap-3">
-                <span className="text-stone-400">Allergens</span>
-                <span className="font-medium text-stone-100">
-                  {user.allergens.length > 0 ? user.allergens.join(", ") : "none"}
-                </span>
-              </div>
-              <div className="flex items-center justify-between gap-3">
-                <span className="text-stone-400">Default budget</span>
-                <span className="font-medium tabular-nums text-stone-100">
-                  ₹{user.defaultBudget}
-                </span>
-              </div>
-              <div className="flex items-start justify-between gap-3">
-                <span className="shrink-0 text-stone-400">Address</span>
-                <span className="text-right font-medium text-stone-200">{user.address}</span>
-              </div>
-            </div>
-
-            <button
-              type="button"
-              onClick={() => handleSignOut()}
-              className="w-full rounded-xl border border-red-500/40 bg-red-950/30 py-2 text-xs font-semibold text-red-200 transition hover:border-red-500/70 hover:bg-red-950/50"
-            >
-              Sign Out
-            </button>
-          </div>
+          <span className="text-emerald-300">✓</span>
+          <span>{toastMessage}</span>
         </div>
+      )}
+
+      {/* Edit Profile modal */}
+      {isAuthenticated && user && showEditProfileModal && (
+        <EditProfileModal
+          token={token}
+          user={user}
+          onClose={() => setShowEditProfileModal(false)}
+          onSaved={handleProfileSaved}
+          onSignOut={() => handleSignOut()}
+        />
       )}
 
       <main className="relative z-10 flex min-h-0 w-full flex-1 flex-col p-4">
