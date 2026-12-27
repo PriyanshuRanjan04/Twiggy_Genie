@@ -54,6 +54,7 @@ export async function POST(req: Request) {
       auth.user,
       parsed.data.dishId,
       parsed.data.quantity,
+      { enforceGuardrails: true },
     );
     return Response.json(updated, { status: 201 });
   } catch (err) {
@@ -77,7 +78,7 @@ export async function PATCH(req: Request) {
     const auth = await requireUser(req);
     if (auth.response) return auth.response;
 
-    const preview = await previewOrderForUser(auth.user);
+    const preview = await previewOrderForUser(auth.user, { enforceGuardrails: true });
     return Response.json(preview);
   } catch (err) {
     if (err instanceof CommerceError) {

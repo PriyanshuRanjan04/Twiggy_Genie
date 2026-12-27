@@ -46,14 +46,23 @@ describe("Twiggy Genie Commerce API (Phase 3)", () => {
   let evalUserId = "";
 
   beforeAll(async () => {
+    const safeDishWhere = {
+      vegType: "VEG" as const,
+      NOT: { allergens: { hasSome: ["gluten", "tree_nut"] } },
+    };
+
     openRestaurants = await prisma.restaurant.findMany({
-      where: { isOpen: true },
+      where: {
+        isOpen: true,
+        dishes: { some: safeDishWhere },
+      },
       take: 2,
       orderBy: { id: "asc" },
       select: {
         id: true,
         city: true,
         dishes: {
+          where: safeDishWhere,
           take: 2,
           orderBy: { id: "asc" },
           select: { id: true, price: true },
@@ -62,10 +71,14 @@ describe("Twiggy Genie Commerce API (Phase 3)", () => {
     });
 
     closedRestaurant = await prisma.restaurant.findFirst({
-      where: { isOpen: false },
+      where: {
+        isOpen: false,
+        dishes: { some: safeDishWhere },
+      },
       select: {
         id: true,
         dishes: {
+          where: safeDishWhere,
           take: 1,
           select: { id: true },
         },
@@ -448,5 +461,39 @@ describe("Twiggy Genie Commerce API (Phase 3)", () => {
       }),
     );
     expect(unauthRes.status).toBe(401);
+  });
+
+  it("rejects allergen-violating additions on REST POST /api/cart (parity with MCP add_to_cart)", async () => {
+    const tokenRes = await mintEvalToken(
+      jsonRequest("http://localhost/api/eval/token", {
+        method: "POST",
+        body: { diet: "VEG", allergens: ["peanut"], city: "Bengaluru", budget: 500 },
+      }),
+    );
+    const { token: allergenToken } = await tokenRes.json();
+    const resolved = await getUserFromRequest(
+      jsonRequest("http://localhost/api/cart", { token: allergenToken }),
+    );
+    if (resolved) createdUserIds.push(resolved.id);
+
+    const peanutDish = await prisma.dish.findFirst({
+      where: {
+        vegType: "VEG",
+        allergens: { has: "peanut" },
+        restaurant: { isOpen: true },
+      },
+    });
+    expect(peanutDish).not.toBeNull();
+
+    const blockedRes = await postCart(
+      jsonRequest("http://localhost/api/cart", {
+        method: "POST",
+        token: allergenToken,
+        body: { dishId: peanutDish!.id, quantity: 1 },
+      }),
+    );
+    expect(blockedRes.status).toBe(400);
+    const blockedBody = await blockedRes.json();
+    expect(blockedBody.code).toBe("ALLERGEN_VIOLATION");
   });
 });

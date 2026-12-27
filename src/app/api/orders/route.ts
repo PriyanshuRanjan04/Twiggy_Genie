@@ -45,6 +45,7 @@ export async function POST(req: Request) {
 
     const result = await placeOrderForUser(auth.user, parsed.data.confirmationId, {
       onReuse: "return_existing",
+      enforceGuardrails: true,
     });
 
     return Response.json(result, { status: result.idempotentReplay ? 200 : 201 });
