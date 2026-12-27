@@ -227,6 +227,7 @@ export interface RunGenieStreamOptions {
   messages: ModelMessage[];
   model?: LanguageModel;
   maxSteps?: number;
+  maxRetries?: number;
 }
 
 export function runGenieStream({
@@ -234,6 +235,7 @@ export function runGenieStream({
   messages,
   model,
   maxSteps = 8,
+  maxRetries,
 }: RunGenieStreamOptions) {
   const turnState: GenieTurnState = { calledPreviewOrderThisTurn: false };
   const tools = createGenieTools(user, turnState);
@@ -243,6 +245,19 @@ export function runGenieStream({
     system: buildGenieSystemPrompt(user),
     messages,
     tools,
+    ...(maxRetries !== undefined ? { maxRetries } : {}),
     stopWhen: stepCountIs(maxSteps),
+    // Hard fallback: on the final allowed step, strip active tools entirely so the
+    // model must write a final text summary (avoids Groq 400 errors from `toolChoice: "none"`
+    // and guarantees a non-empty reply instead of looping until step exhaustion).
+    prepareStep: ({ stepNumber }) => {
+      if (stepNumber >= maxSteps - 1) {
+        return {
+          activeTools: [],
+          system: `${buildGenieSystemPrompt(user)}\n\nFINAL STEP: You have reached the tool-call limit for this turn. Write a concise final reply summarizing what you found and any safe next step or confirmation question.`,
+        };
+      }
+      return undefined;
+    },
   });
 }

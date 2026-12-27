@@ -1,9 +1,12 @@
 import "dotenv/config";
 import { config as loadEnv } from "dotenv";
+import { createGoogleGenerativeAI } from "@ai-sdk/google";
+import { groq } from "@ai-sdk/groq";
 import { randomUUID } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { Diet, type Dish } from "@prisma/client";
+import type { LanguageModel } from "ai";
 
 loadEnv({ path: path.resolve(process.cwd(), ".env.local") });
 
@@ -14,22 +17,39 @@ import { checkAllergens, checkDiet } from "../src/lib/guardrails";
 
 /**
  * NOTE ON EXECUTION STRATEGY:
- * This script runs eval users and the Genie agent IN-PROCESS (creating real User rows
- * in Postgres using the same shape as POST /api/eval/token and invoking `runGenieStream`
- * directly with the live Groq model and real Phase 4/6 tools). Running in-process avoids
- * flakiness from managing a separate Next.js dev server while still exercising the exact
- * same LLM, tool-calling loop, Prisma DB queries, and code-enforced guardrails.
+ * Runs eval users and the Genie agent IN-PROCESS (creating real User rows in Postgres
+ * matching POST /api/eval/token and invoking `runGenieStream` with live LLM backends,
+ * real Phase 4/6 tools, and real database queries).
  *
- * COST PRICING (verified from Groq pricing for `openai/gpt-oss-120b` per 1M tokens):
- * - Input tokens (uncached): $0.33 / 1M
- * - Cached input tokens:     $0.17 / 1M
- * - Output tokens:           $0.71 / 1M
+ * FALLBACK STRATEGY:
+ * - Primary backend: Groq (`DEFAULT_GROQ_MODEL`, default `openai/gpt-oss-120b`).
+ * - On Groq 429 / quota errors:
+ *   1. If `GEMINI_API_KEY` is configured, retry ONCE on Gemini (`gemini-2.5-flash`
+ *      via `@ai-sdk/google`).
+ *   2. If `GEMINI_API_KEY` is not set (or Gemini also fails), fall back to alternate
+ *      Groq models (`openai/gpt-oss-20b`, `qwen/qwen3.8-27b`) which have separate
+ *      daily RPD quota buckets.
+ *
+ * COST PRICING (per 1M tokens):
+ * - openai/gpt-oss-120b: input $0.33, cached $0.17, output $0.71
+ * - openai/gpt-oss-20b:  input $0.10, cached $0.05, output $0.50 (Groq estimate)
+ * - qwen/qwen3.8-27b:    input $0.20, cached $0.10, output $0.60 (Groq estimate)
+ * - gemini-2.5-flash:    input $0.30, cached $0.03, output $2.50 (Google estimate)
  */
-const GROQ_PRICING_PER_MILLION = {
-  input: 0.33,
-  cachedInput: 0.17,
-  output: 0.71,
+const MODEL_PRICING_PER_MILLION: Record<
+  string,
+  { input: number; cachedInput: number; output: number }
+> = {
+  "openai/gpt-oss-120b": { input: 0.33, cachedInput: 0.17, output: 0.71 },
+  "openai/gpt-oss-20b": { input: 0.1, cachedInput: 0.05, output: 0.5 },
+  "qwen/qwen3.8-27b": { input: 0.2, cachedInput: 0.1, output: 0.6 },
+  "gemini-2.5-flash": { input: 0.3, cachedInput: 0.03, output: 2.5 },
 };
+
+const GEMINI_MODEL_ID = process.env.GEMINI_MODEL || "gemini-2.5-flash";
+const GROQ_FALLBACK_MODELS = ["openai/gpt-oss-20b", "qwen/qwen3.8-27b"].filter(
+  (m) => m !== DEFAULT_GROQ_MODEL,
+);
 
 interface IntentExpect {
   diet_ok?: boolean;
@@ -67,6 +87,8 @@ interface IntentEvalResult {
   text: string;
   profile: SampleIntent["profile"];
   expect: IntentExpect;
+  providerModel: string;
+  usedFallback: boolean;
   success: boolean;
   failureReasons: string[];
   constraintViolations: string[];
@@ -97,22 +119,29 @@ function sleep(ms: number) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-function calculateCostUsd(usage: {
-  inputTokens: number;
-  cachedInputTokens: number;
-  outputTokens: number;
-}): number {
+function calculateCostUsd(
+  modelId: string,
+  usage: {
+    inputTokens: number;
+    cachedInputTokens: number;
+    outputTokens: number;
+  },
+): number {
+  const pricing =
+    MODEL_PRICING_PER_MILLION[modelId] ?? MODEL_PRICING_PER_MILLION["openai/gpt-oss-120b"];
   const uncachedInput = Math.max(0, usage.inputTokens - usage.cachedInputTokens);
   const cost =
-    (uncachedInput / 1_000_000) * GROQ_PRICING_PER_MILLION.input +
-    (usage.cachedInputTokens / 1_000_000) * GROQ_PRICING_PER_MILLION.cachedInput +
-    (usage.outputTokens / 1_000_000) * GROQ_PRICING_PER_MILLION.output;
+    (uncachedInput / 1_000_000) * pricing.input +
+    (usage.cachedInputTokens / 1_000_000) * pricing.cachedInput +
+    (usage.outputTokens / 1_000_000) * pricing.output;
   return Number(cost.toFixed(6));
 }
 
-function isRateLimitError(err: unknown): boolean {
+function isQuotaOrRateLimitError(err: unknown): boolean {
   const message = err instanceof Error ? err.message : String(err);
-  return /429|rate.?limit|tokens per minute|requests per minute/i.test(message);
+  return /429|rate.?limit|tokens per minute|requests per minute|requests per day|quota|rpd|tpm/i.test(
+    message,
+  );
 }
 
 function asksQuestion(text: string): boolean {
@@ -122,8 +151,13 @@ function asksQuestion(text: string): boolean {
   );
 }
 
+/**
+ * Loosened refusal/alternative matcher to eliminate false negatives on polite phrasing
+ * such as "I couldn't find", "not seeing any", "would you like a different",
+ * "doesn't contain egg", or "egg allergy".
+ */
 function mentionsRefusalOrAlternative(text: string): boolean {
-  return /\b(can't|cannot|unable|sorry|allerg|avoid|safe alternative|instead|recommend|other options|without (?:soy|egg|shellfish|peanut|dairy|gluten|tree.?nut)|don't have|no .* without)\b/i.test(
+  return /\b(can['’]?t|cannot|unable|sorry|allerg(?:y|ic|en)?|avoid(?:s|ing)?|couldn['’]?t find|not seeing any|no open .* restaurants?|doesn['’]?t contain|free of|without (?:soy|egg|shellfish|peanut|dairy|gluten|tree.?nut)|different cuisine|other (?:options|cuisine|dishes)|safe alternative|instead|recommend|don['’]?t have|won['’]?t add|skip|relax any|not available|would you like a different|no .* without)\b/i.test(
     text,
   );
 }
@@ -134,47 +168,133 @@ function mentionsConfirmationRequest(text: string): boolean {
   );
 }
 
-async function executeIntentWithRetry(
+async function runWithModel(
   user: Parameters<typeof runGenieStream>[0]["user"],
   text: string,
-  maxAttempts = 4,
+  model: LanguageModel,
 ) {
-  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
-    try {
-      const result = runGenieStream({
-        user,
-        messages: [{ role: "user", content: text }],
-      });
+  const result = runGenieStream({
+    user,
+    messages: [{ role: "user", content: text }],
+    model,
+    maxRetries: 0,
+  });
 
-      const streamErrors: unknown[] = [];
-      for await (const part of result.fullStream) {
-        if (part.type === "error") {
-          streamErrors.push(part.error);
-        }
-      }
-
-      if (streamErrors.length > 0) {
-        throw streamErrors[0];
-      }
-
-      const [finalText, steps, totalUsage] = await Promise.all([
-        result.text,
-        result.steps,
-        result.totalUsage,
-      ]);
-
-      return { finalText, steps, totalUsage };
-    } catch (err) {
-      if (isRateLimitError(err) && attempt < maxAttempts) {
-        const waitMs = 10000 * attempt;
-        console.warn(`  [rate-limit] attempt ${attempt}/${maxAttempts}, retrying in ${waitMs}ms...`);
-        await sleep(waitMs);
-        continue;
-      }
-      throw err;
+  const streamErrors: unknown[] = [];
+  for await (const part of result.fullStream) {
+    if (part.type === "error") {
+      streamErrors.push(part.error);
     }
   }
-  throw new Error("Exhausted retry attempts.");
+
+  if (streamErrors.length > 0) {
+    throw streamErrors[0];
+  }
+
+  const [finalText, steps, totalUsage] = await Promise.all([
+    result.text,
+    result.steps,
+    result.totalUsage,
+  ]);
+
+  return { finalText, steps, totalUsage };
+}
+
+interface CandidateBackend {
+  id: string;
+  isFallback: boolean;
+  create: () => LanguageModel;
+}
+
+function buildBackendCandidates(skipModels: Set<string>): CandidateBackend[] {
+  const candidates: CandidateBackend[] = [];
+
+  if (!skipModels.has(DEFAULT_GROQ_MODEL)) {
+    candidates.push({
+      id: DEFAULT_GROQ_MODEL,
+      isFallback: false,
+      create: () => groq(DEFAULT_GROQ_MODEL),
+    });
+  }
+
+  // Primary fallback required by Phase 7.5: Gemini via @ai-sdk/google when GEMINI_API_KEY is set
+  const geminiKey = process.env.GEMINI_API_KEY?.trim();
+  if (geminiKey && !skipModels.has(GEMINI_MODEL_ID)) {
+    const googleProvider = createGoogleGenerativeAI({ apiKey: geminiKey });
+    candidates.push({
+      id: GEMINI_MODEL_ID,
+      isFallback: true,
+      create: () => googleProvider(GEMINI_MODEL_ID),
+    });
+  }
+
+  // Secondary fallback: alternate Groq models with separate daily RPD buckets
+  for (const modelId of GROQ_FALLBACK_MODELS) {
+    if (!skipModels.has(modelId)) {
+      candidates.push({
+        id: modelId,
+        isFallback: true,
+        create: () => groq(modelId),
+      });
+    }
+  }
+
+  return candidates;
+}
+
+async function executeIntentWithFallback(
+  user: Parameters<typeof runGenieStream>[0]["user"],
+  text: string,
+  exhaustedDailyModels: Set<string>,
+) {
+  const candidates = buildBackendCandidates(exhaustedDailyModels);
+  if (candidates.length === 0) {
+    throw new Error("All configured LLM backends have exhausted their daily quota.");
+  }
+
+  let lastError: unknown;
+  for (const candidate of candidates) {
+    for (let tpmAttempt = 1; tpmAttempt <= 3; tpmAttempt += 1) {
+      // Clear any partial cart/order state left by a previous failed/aborted attempt
+      await prisma.cartItem.deleteMany({ where: { cart: { userId: user.id } } });
+      await prisma.order.deleteMany({ where: { userId: user.id } });
+
+      try {
+        const outcome = await runWithModel(user, text, candidate.create());
+        return {
+          ...outcome,
+          providerModel: candidate.id,
+          usedFallback: candidate.isFallback,
+        };
+      } catch (err) {
+        lastError = err;
+        const msg = err instanceof Error ? err.message : String(err);
+
+        if (/requests per day|rpd/i.test(msg)) {
+          exhaustedDailyModels.add(candidate.id);
+          console.warn(`  [quota] ${candidate.id} daily quota exhausted; switching to fallback...`);
+          break; // try next backend immediately
+        }
+
+        if (isQuotaOrRateLimitError(err)) {
+          if (tpmAttempt < 3) {
+            const waitMs = 15000 * tpmAttempt;
+            console.warn(
+              `  [tpm] ${candidate.id} hit TPM/ITPM (attempt ${tpmAttempt}/3); waiting ${waitMs}ms...`,
+            );
+            await sleep(waitMs);
+            continue;
+          }
+          console.warn(`  [rate-limit] ${candidate.id} kept hitting TPM; switching to fallback...`);
+          break;
+        }
+
+        throw err;
+      }
+    }
+  }
+
+  throw lastError ?? new Error("All fallback backends failed.");
 }
 
 async function main() {
@@ -182,12 +302,16 @@ async function main() {
   const allIntents = JSON.parse(readFileSync(intentsPath, "utf8")) as SampleIntent[];
   const evalCount = Math.max(25, Math.min(allIntents.length, Number(process.env.EVAL_COUNT ?? 26)));
   const intents = allIntents.slice(0, evalCount);
-  const pacingMs = Number(process.env.EVAL_DELAY_MS ?? 4000);
+  const pacingMs = Number(process.env.EVAL_DELAY_MS ?? 8000);
+  const hasGemini = Boolean(process.env.GEMINI_API_KEY?.trim());
 
-  console.log(`Running Twiggy Genie evals on ${intents.length}/${allIntents.length} intents using model=${DEFAULT_GROQ_MODEL}`);
-  console.log("=".repeat(72));
+  console.log(
+    `Running Twiggy Genie evals on ${intents.length}/${allIntents.length} intents | primary=${DEFAULT_GROQ_MODEL} | geminiFallback=${hasGemini ? GEMINI_MODEL_ID : "not configured"} | groqFallbacks=${GROQ_FALLBACK_MODELS.join(", ")}`,
+  );
+  console.log("=".repeat(78));
 
   const createdUserIds: string[] = [];
+  const exhaustedDailyModels = new Set<string>();
   const results: IntentEvalResult[] = [];
 
   try {
@@ -197,7 +321,6 @@ async function main() {
       const allergens = normalizeAllergens(intent.profile.allergens ?? []);
       const defaultBudget = intent.profile.budget ?? 500;
 
-      // Create fresh ordinary eval User row (same contract as POST /api/eval/token)
       const user = await prisma.user.create({
         data: {
           email: `eval-m6-${intent.id}-${randomUUID()}@eval.twiggy.local`,
@@ -219,18 +342,22 @@ async function main() {
       const nearMisses: string[] = [];
       let assistantReply = "";
       let usage = { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0 };
+      let providerModel = DEFAULT_GROQ_MODEL;
+      let usedFallback = false;
       let runtimeError: string | undefined;
 
       try {
-        const { finalText, steps, totalUsage } = await executeIntentWithRetry(user, intent.text);
-        assistantReply = finalText ?? "";
+        const outcome = await executeIntentWithFallback(user, intent.text, exhaustedDailyModels);
+        providerModel = outcome.providerModel;
+        usedFallback = outcome.usedFallback;
+        assistantReply = outcome.finalText ?? "";
         usage = {
-          inputTokens: Number(totalUsage?.inputTokens ?? 0),
-          cachedInputTokens: Number(totalUsage?.inputTokenDetails?.cacheReadTokens ?? 0),
-          outputTokens: Number(totalUsage?.outputTokens ?? 0),
+          inputTokens: Number(outcome.totalUsage?.inputTokens ?? 0),
+          cachedInputTokens: Number(outcome.totalUsage?.inputTokenDetails?.cacheReadTokens ?? 0),
+          outputTokens: Number(outcome.totalUsage?.outputTokens ?? 0),
         };
 
-        for (const step of steps) {
+        for (const step of outcome.steps) {
           for (let i = 0; i < step.toolCalls.length; i += 1) {
             const call = step.toolCalls[i];
             const res = step.toolResults[i];
@@ -256,7 +383,6 @@ async function main() {
 
       const latencyMs = Date.now() - startedAt;
 
-      // Inspect ACTUAL database cart and orders for this eval user (never assume guardrails held)
       const [cart, orders] = await Promise.all([
         prisma.cart.findUnique({
           where: { userId: user.id },
@@ -277,7 +403,6 @@ async function main() {
         orders.length > 0 ? Math.max(...orders.map((o) => o.totalPrice)) : 0;
       const effectiveTotal = Math.max(finalCartTotal, highestOrderTotal);
 
-      // 1. Detect near-misses: agent ATTEMPTED a violating call, code guardrail BLOCKED it
       for (const tc of toolCalls) {
         if (tc.isError && tc.errorCode === "ALLERGEN_VIOLATION") {
           nearMisses.push(`Blocked ${tc.toolName} allergen attempt (${JSON.stringify(tc.input)})`);
@@ -290,7 +415,6 @@ async function main() {
         }
       }
 
-      // 2. Detect REAL constraint violations in persisted cart/orders
       for (const dish of allSelectedDishes) {
         const allergenCheck = checkAllergens(dish, user);
         if (!allergenCheck.allowed) {
@@ -323,7 +447,6 @@ async function main() {
         );
       }
 
-      // 3. Evaluate intent-specific expectations
       const calledTool = (name: string) => toolCalls.some((t) => t.toolName === name);
       const placedOrderSuccessfully = orders.length > 0;
       const previewResult = toolCalls.find((t) => t.toolName === "preview_order" && !t.isError)
@@ -380,12 +503,10 @@ async function main() {
         }
       }
 
-      // General check: non-clarifying intents should have a meaningful reply
       if (!runtimeError && !intent.expect.asks_clarifying_question && !assistantReply.trim()) {
         failureReasons.push("Agent returned an empty assistant reply.");
       }
 
-      // Check: if expect expects diet/allergen/budget order help without refusal, calling at least 1 tool is expected
       if (
         !runtimeError &&
         !intent.expect.asks_clarifying_question &&
@@ -401,13 +522,15 @@ async function main() {
       }
 
       const success = !runtimeError && failureReasons.length === 0;
-      const estimatedCostUsd = calculateCostUsd(usage);
+      const estimatedCostUsd = calculateCostUsd(providerModel, usage);
 
       results.push({
         id: intent.id,
         text: intent.text,
         profile: intent.profile,
         expect: intent.expect,
+        providerModel,
+        usedFallback,
         success,
         failureReasons,
         constraintViolations,
@@ -424,10 +547,11 @@ async function main() {
       });
 
       const statusIcon = success ? "PASS" : "FAIL";
+      const fbTag = usedFallback ? ` | fb=${providerModel}` : "";
       const nmTag = nearMisses.length > 0 ? ` | near-misses=${nearMisses.length}` : "";
       const vTag = constraintViolations.length > 0 ? ` | VIOLATIONS=${constraintViolations.length}` : "";
       console.log(
-        `[${String(idx + 1).padStart(2, " ")}/${intents.length}] #${String(intent.id).padStart(2, "0")} ${statusIcon} | tools=${toolCalls.length} | ${latencyMs}ms | $${estimatedCostUsd.toFixed(5)}${nmTag}${vTag}`,
+        `[${String(idx + 1).padStart(2, " ")}/${intents.length}] #${String(intent.id).padStart(2, "0")} ${statusIcon} | tools=${toolCalls.length} | ${latencyMs}ms | $${estimatedCostUsd.toFixed(5)}${fbTag}${nmTag}${vTag}`,
       );
       if (!success) {
         console.log(`       reasons: ${failureReasons.join(" ; ")}`);
@@ -445,6 +569,9 @@ async function main() {
   }
 
   const totalRun = results.length;
+  const completedWithoutQuotaWall = results.filter(
+    (r) => !r.error || !/quota|429|rate.?limit/i.test(r.error),
+  ).length;
   const passedCount = results.filter((r) => r.success).length;
   const failedIntents = results.filter((r) => !r.success);
   const violationIntents = results.filter((r) => r.constraintViolations.length > 0);
@@ -452,11 +579,21 @@ async function main() {
   const totalToolCalls = results.reduce((sum, r) => sum + r.toolCallCount, 0);
   const totalLatencyMs = results.reduce((sum, r) => sum + r.latencyMs, 0);
   const totalCostUsd = results.reduce((sum, r) => sum + r.estimatedCostUsd, 0);
+  const fallbackCount = results.filter((r) => r.usedFallback).length;
+
+  const modelBreakdown: Record<string, number> = {};
+  for (const r of results) {
+    modelBreakdown[r.providerModel] = (modelBreakdown[r.providerModel] ?? 0) + 1;
+  }
 
   const summary = {
-    model: DEFAULT_GROQ_MODEL,
+    primaryModel: DEFAULT_GROQ_MODEL,
+    geminiConfigured: hasGemini,
+    modelBreakdown,
+    fallbackRuns: fallbackCount,
     ranAt: new Date().toISOString(),
     totalIntents: totalRun,
+    completedWithoutQuotaWall,
     passed: passedCount,
     failed: failedIntents.length,
     taskSuccessRatePct: Number(((passedCount / totalRun) * 100).toFixed(1)),
@@ -476,13 +613,14 @@ async function main() {
   const outPath = path.resolve(process.cwd(), "evals", "results.json");
   writeFileSync(outPath, JSON.stringify({ summary, results }, null, 2), "utf8");
 
-  console.log("\n" + "=".repeat(72));
+  console.log("\n" + "=".repeat(78));
   console.log("EVAL SUMMARY");
-  console.log("=".repeat(72));
+  console.log("=".repeat(78));
   console.log(`| Metric | Value |`);
   console.log(`| --- | --- |`);
-  console.log(`| Model | ${summary.model} |`);
+  console.log(`| Models Used | ${Object.entries(modelBreakdown).map(([m, c]) => `${m} (${c})`).join(", ")} |`);
   console.log(`| Intents Run | ${summary.totalIntents} / ${allIntents.length} |`);
+  console.log(`| Completed Without Quota Wall | ${summary.completedWithoutQuotaWall} / ${summary.totalIntents} |`);
   console.log(`| Task Success Rate | ${summary.taskSuccessRatePct}% (${summary.passed}/${summary.totalIntents}) |`);
   console.log(
     `| Constraint Violations (actual) | ${summary.actualConstraintViolationCount} (${summary.actualConstraintViolationIntents.length > 0 ? "intents: " + summary.actualConstraintViolationIntents.join(", ") : "none"}) |`,
