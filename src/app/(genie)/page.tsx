@@ -325,16 +325,6 @@ export default function GeniePage() {
 
         {isAuthenticated && user && (
           <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={handleNewChat}
-              title="Start a fresh conversation (keeps your cart and orders)"
-              className="flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-lg border border-stone-700/80 bg-stone-900 px-3 py-1.5 text-xs font-medium text-stone-200 transition hover:border-orange-500/50 hover:bg-stone-800 hover:text-orange-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-500/50 active:scale-[0.98]"
-            >
-              <span aria-hidden>+</span>
-              <span>New Chat</span>
-            </button>
-
             <div ref={profileMenuRef} className="relative">
               <button
                 type="button"
@@ -440,6 +430,7 @@ export default function GeniePage() {
               onStreamingChange={setIsChatStreaming}
               onCartUpdated={handleCartUpdated}
               onOrderPlaced={handleOrderPlaced}
+              onNewChat={handleNewChat}
             />
             <CartPanel
               cart={cart}

@@ -38,6 +38,7 @@ export interface ChatPanelProps {
   onStreamingChange?: (streaming: boolean) => void;
   onCartUpdated: () => void;
   onOrderPlaced: (orderId: string) => void;
+  onNewChat?: () => void;
 }
 
 interface ExtractedToolPart {
@@ -317,6 +318,7 @@ export function ChatPanel({
   onStreamingChange,
   onCartUpdated,
   onOrderPlaced,
+  onNewChat,
 }: ChatPanelProps) {
   const [inputValue, setInputValue] = useState("");
   const seenToolCallsRef = useRef<Set<string>>(new Set());
@@ -761,6 +763,16 @@ export function ChatPanel({
             aria-label="Quick actions"
             className="genie-enter mb-2 flex items-center gap-1.5 overflow-x-auto pb-0.5"
           >
+            {onNewChat && (
+              <button
+                type="button"
+                onClick={onNewChat}
+                title="Start a fresh conversation (keeps your cart and orders)"
+                className="shrink-0 cursor-pointer whitespace-nowrap rounded-full border border-orange-500/40 bg-orange-500/10 px-3 py-1 text-[11px] font-medium text-orange-200 transition hover:border-orange-400/70 hover:bg-orange-500/20 hover:text-orange-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-500/50 active:scale-[0.98]"
+              >
+                + New Chat
+              </button>
+            )}
             {quickActions.map((action) => (
               <button
                 key={action.id}
