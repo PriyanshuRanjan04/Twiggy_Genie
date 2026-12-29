@@ -1,10 +1,8 @@
-**🚀 Live Demo:** [Open Twiggy Genie](https://twiggygenie-chi.vercel.app/)
-
 # Twiggy Genie
 
-> **Live App (Vercel):** `https://twiggygenie-chi.vercel.app/`  
-> **Remote MCP Endpoint:** `https://<YOUR-VERCEL-URL>.vercel.app/mcp`  
-> **Eval Token Endpoint:** `https://<YOUR-VERCEL-URL>.vercel.app/api/eval/token`
+- **Live Demo (Vercel):** <https://twiggygenie-chi.vercel.app/>
+- **Remote MCP Endpoint:** <https://twiggygenie-chi.vercel.app/mcp> *(requires `Authorization: Bearer <token>`)*
+- **Eval Token Endpoint (`POST`):** <https://twiggygenie-chi.vercel.app/api/eval/token> *(send `POST` with JSON `{ diet, allergens, city, budget }`)*
 
 ## Overview
 
