@@ -77,7 +77,7 @@ Twiggy Genie is an MCP-based food ordering platform built as a single Next.js (T
 | --- | --- | --- |
 | **M1** Auth & profile | Done | Supabase Auth signup/login, profile edit (`PATCH /api/users/me`), per-user query isolation (`VEG`, `JAIN`, `NONVEG`, plus `EGGETARIAN`) |
 | **M2** Commerce API | Done | Search filters (`cuisine`, `veg`, `maxPrice`, `minRating`, `eta`), menus, cart, closed-restaurant rejection, 5-stage timestamp simulator *(travel ETA uses Haversine when address contains `lat, lng`; skipped with note otherwise)* |
-| **M3** Remote MCP server (`/mcp`) | Done *(local verified)* | 8 Zod-typed input/output tools, bearer auth, strict one-time `confirmationId`; verified in MCP Inspector against `localhost:3000/mcp` — **remote verification pending deploy** |
+| **M3** Remote MCP server (`/mcp`) | Done | 8 Zod-typed input/output tools, bearer auth, strict one-time `confirmationId`; verified in local MCP Inspector and live remote `POST https://twiggygenie-chi.vercel.app/mcp` (`initialize` → `HTTP 200`) |
 | **M4** Genie agent | Done | Natural-language ordering, upsert/`quantity: 0` multi-turn edits & spice substitutions, one clarifying question, two-step confirmation + Rule 9 expired-confirmation recovery, live Groq → Gemini failover in `/api/chat` |
 | **M5** Guardrails in code | Done | Allergen canonicalization, `JAIN` separate from `VEG`, `> ₹2,000` explicit confirm, prompt-injection sanitization, enforced across both MCP tools and REST `/api/cart` + `/api/orders` |
 | **M6** Evals | Done | `evals/run-evals.ts` ran **40 / 40** intents (**97.5%**, **0 violations**); note latest run predates Rule 9 and used Gemini Flash fallback after Groq hit 100 RPD |
@@ -104,18 +104,25 @@ Created through the real `POST /api/auth/signup` flow (backed by Supabase Auth +
 | Default Budget | `₹1,000` |
 | Address | `12 MG Road, Indiranagar, Bengaluru` |
 
-### 2. Programmatic Eval Token (`POST /api/eval/token`)
+### 2. Guest / Quick Test Session (No Account or Terminal Needed)
 
-For automated tests, MCP Inspector, or custom user profiles without creating a password account, use `POST /api/eval/token` (or open **Advanced: Quick test session (no account)** on the login screen). See [Getting a Test Token](#getting-a-test-token) below.
+Visitors do **not** need PowerShell or a terminal to try the app as a guest:
+1. Open <https://twiggygenie-chi.vercel.app/>
+2. Expand **`▸ Advanced: Quick test session (no account)`**
+3. Choose city, diet, allergens, and budget, then click **Start Quick Test Session** (this calls `POST /api/eval/token` automatically inside the browser).
+
+### 3. Programmatic Eval Token (`POST /api/eval/token`)
+
+For automated tests, MCP Inspector, or custom API requests, mint a Bearer JWT directly via `POST /api/eval/token` — see [Getting a Test Token](#getting-a-test-token) below.
 
 ## Getting a Test Token
 
-For automated testing or MCP clients, mint an eval user and signed Bearer JWT via `POST /api/eval/token`. Eval users are stored as ordinary rows in the same `User` table (`isEvalUser: true`, `supabaseAuthId: null`) and pass through the exact same authentication check (`getUserFromRequest`) as real Supabase Auth users.
+For automated testing or MCP clients (like MCP Inspector, Claude Desktop, or Cursor), mint an eval user and signed Bearer JWT via **`POST https://twiggygenie-chi.vercel.app/api/eval/token`**. *(Note: this is a `POST`-only API endpoint — opening it directly in a browser address bar sends `GET` and will appear blank.)* Eval users are stored as ordinary rows in the same `User` table (`isEvalUser: true`, `supabaseAuthId: null`) and pass through the exact same authentication check (`getUserFromRequest`) as real Supabase Auth users.
 
-### Request
+### Option A — `curl` (macOS / Linux / Git Bash)
 
 ```bash
-curl -X POST http://localhost:3000/api/eval/token \
+curl -X POST https://twiggygenie-chi.vercel.app/api/eval/token \
   -H "Content-Type: application/json" \
   -d '{
     "diet": "VEG",
@@ -124,6 +131,14 @@ curl -X POST http://localhost:3000/api/eval/token \
     "budget": 500
   }'
 ```
+
+### Option B — Windows PowerShell (copies full untruncated token to clipboard)
+
+```powershell
+(Invoke-RestMethod -Method Post -Uri "https://twiggygenie-chi.vercel.app/api/eval/token" -ContentType "application/json" -Body '{"diet":"VEG","allergens":["peanut"],"city":"Bengaluru","budget":500}').token | Set-Clipboard
+```
+
+Then press **`Ctrl+V`** into **MCP Inspector** (`Authorization: Bearer <token>` against `https://twiggygenie-chi.vercel.app/mcp`) or into **Advanced → Or paste existing bearer token** on the web app. *(Using `| Set-Clipboard` avoids PowerShell truncating long JWTs with `...`.)*
 
 Accepted `diet` values: `VEG`, `JAIN`, `EGGETARIAN`, `NONVEG` (case-insensitive).
 
