@@ -1,3 +1,5 @@
+**🚀 Live Demo:** [Open Twiggy Genie](https://twiggygenie-chi.vercel.app/)
+
 # Twiggy Genie
 
 > **Live App (Vercel):** `https://twiggygenie-chi.vercel.app/`  
