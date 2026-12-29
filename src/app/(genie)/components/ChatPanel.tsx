@@ -22,8 +22,16 @@ export interface QueuedChatPrompt {
   text: string;
 }
 
+export interface QuickAction {
+  id: string;
+  label: string;
+  prompt: string;
+}
+
 export interface ChatPanelProps {
   token: string;
+  chatSessionId?: number;
+  cartItemCount?: number;
   liveOrder: LiveOrderStatus | null;
   queuedPrompt?: QueuedChatPrompt | null;
   onQueuedPromptHandled?: () => void;
@@ -180,8 +188,129 @@ function extractMenuResult(
   return { restaurantName, dishes };
 }
 
+export function getQuickActions(messages: UIMessage[], cartItemCount: number): QuickAction[] {
+  if (messages.length === 0) return [];
+
+  let lastCompletedTool: string | null = null;
+  let hasPendingPreview = false;
+
+  for (const message of messages) {
+    for (const part of message.parts) {
+      const toolPart = extractToolPart(part);
+      if (!toolPart || toolPart.state !== "output-available") continue;
+      const outObj =
+        toolPart.output && typeof toolPart.output === "object"
+          ? (toolPart.output as Record<string, unknown>)
+          : null;
+      if (outObj?.error === true) continue;
+
+      lastCompletedTool = toolPart.toolName;
+      if (toolPart.toolName === "preview_order") {
+        hasPendingPreview = true;
+      } else if (
+        toolPart.toolName === "place_order" ||
+        toolPart.toolName === "view_cart" ||
+        toolPart.toolName === "add_to_cart" ||
+        toolPart.toolName === "search_restaurants" ||
+        toolPart.toolName === "get_menu"
+      ) {
+        hasPendingPreview = false;
+      }
+    }
+  }
+
+  // Order preview state takes top priority so users can step back safely
+  if (hasPendingPreview && cartItemCount > 0) {
+    return [
+      {
+        id: "back-to-cart",
+        label: "Back to cart",
+        prompt: "Show me my cart instead of placing the order yet",
+      },
+      {
+        id: "explore-others",
+        label: "Explore other restaurants",
+        prompt: "Show me other open restaurants in my city",
+      },
+      {
+        id: "cheaper",
+        label: "Find cheaper options",
+        prompt: "Show me cheaper options under ₹250 in my city",
+      },
+    ];
+  }
+
+  // Non-empty cart
+  if (cartItemCount > 0) {
+    return [
+      {
+        id: "explore-others",
+        label: "Explore other restaurants",
+        prompt: "Show me other open restaurants in my city",
+      },
+      {
+        id: "cheaper",
+        label: "Find cheaper options",
+        prompt: "Show me cheaper options under ₹250 in my city",
+      },
+      {
+        id: "view-cart",
+        label: "View cart",
+        prompt: "What's in my cart right now?",
+      },
+      {
+        id: "preview-order",
+        label: "Preview order",
+        prompt: "Preview my order",
+      },
+    ];
+  }
+
+  // Viewing a restaurant menu (empty cart)
+  if (lastCompletedTool === "get_menu") {
+    return [
+      {
+        id: "explore-others",
+        label: "Explore other restaurants",
+        prompt: "Show me other open restaurants in my city",
+      },
+      {
+        id: "cheaper",
+        label: "Find cheaper options",
+        prompt: "Show me cheaper options under ₹250 in my city",
+      },
+      {
+        id: "view-cart",
+        label: "View cart",
+        prompt: "What's in my cart right now?",
+      },
+    ];
+  }
+
+  // Restaurant results or default active conversation
+  return [
+    {
+      id: "explore-others",
+      label: "Explore other restaurants",
+      prompt: "Show me other open restaurants in my city",
+    },
+    {
+      id: "change-budget",
+      label: "Change budget",
+      prompt: "Help me search with a lower or different budget — ask me my max price",
+    },
+    {
+      id: "view-cart",
+      label: "View cart",
+      prompt: "What's in my cart right now?",
+    },
+  ];
+}
+
 export function ChatPanel({
   token,
+  chatSessionId = 0,
+  cartItemCount = 0,
   liveOrder,
   queuedPrompt,
   onQueuedPromptHandled,
@@ -209,9 +338,14 @@ export function ChatPanel({
   );
 
   const { messages, sendMessage, status, error, stop } = useChat({
-    id: `genie-${token.slice(-12)}`,
+    id: `genie-${token.slice(-12)}-${chatSessionId}`,
     transport,
   });
+
+  const quickActions = useMemo(
+    () => getQuickActions(messages, cartItemCount),
+    [messages, cartItemCount],
+  );
 
   const isStreaming = status === "submitted" || status === "streaming";
   const lastMessage = messages[messages.length - 1];
@@ -621,6 +755,25 @@ export function ChatPanel({
         onSubmit={handleSubmit}
         className="border-t border-stone-800/80 bg-stone-900/35 px-4 py-3"
       >
+        {quickActions.length > 0 && (
+          <div
+            role="toolbar"
+            aria-label="Quick actions"
+            className="genie-enter mb-2 flex items-center gap-1.5 overflow-x-auto pb-0.5"
+          >
+            {quickActions.map((action) => (
+              <button
+                key={action.id}
+                type="button"
+                disabled={isStreaming}
+                onClick={() => void sendPrompt(action.prompt)}
+                className="shrink-0 cursor-pointer whitespace-nowrap rounded-full border border-stone-700/80 bg-stone-900/80 px-3 py-1 text-[11px] font-medium text-stone-300 transition hover:border-orange-500/55 hover:bg-stone-800 hover:text-orange-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-500/50 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {action.label}
+              </button>
+            ))}
+          </div>
+        )}
         <div className="flex items-end gap-2 rounded-xl border border-stone-700/80 bg-stone-900/90 p-1.5 transition focus-within:border-orange-500/70 focus-within:ring-2 focus-within:ring-orange-500/20">
           <textarea
             ref={textareaRef}
