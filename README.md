@@ -1,6 +1,8 @@
 # Twiggy Genie
 
-> **Live Deployment:** Pending Vercel deployment (currently verified locally at `http://localhost:3000`).
+> **Live App (Vercel):** `https://twiggygenie-chi.vercel.app/`  
+> **Remote MCP Endpoint:** `https://<YOUR-VERCEL-URL>.vercel.app/mcp`  
+> **Eval Token Endpoint:** `https://<YOUR-VERCEL-URL>.vercel.app/api/eval/token`
 
 ## Overview
 
